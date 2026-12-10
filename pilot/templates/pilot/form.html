@@ -2,13 +2,11 @@
 {% block body %}
 {% if back %}<a class="back" href="{{ back }}">← Back</a>{% endif %}
 <h1>{{ page_title }}</h1>
-{% if parent %}<p>Forked from <a href="{% url 'version' project.pk parent.artifact_id parent.number %}">{{ parent.title }} · v{{ parent.number }}</a>. Upstream credit: {{ parent.creators }}.</p>{% endif %}
 {% if reviewed %}<h2>Submitted text</h2><pre class="source-text">{{ reviewed.replacement }}</pre>{% endif %}
-<form method="post" {% if multipart %}enctype="multipart/form-data"{% endif %} class="stack">
+<form method="post" class="stack">
   {% csrf_token %}
   {% if base %}<input type="hidden" name="base" value="{{ base }}">{% endif %}
   {{ form.as_div }}
-  {% if multipart %}<button type="button" data-folder-toggle hidden>Switch to folder selection</button>{% endif %}
   <button class="button">{{ submit }}</button>
 </form>
 {% endblock %}

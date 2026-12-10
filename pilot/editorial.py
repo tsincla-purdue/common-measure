@@ -11,13 +11,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from . import content
-from .common import Stale, apply_error, conflict, ctx, event, evidence_allowed, name, require, roles
+from .common import Stale, apply_error, conflict, ctx, event, name, require, reuse_ancestors, roles
 from .forms import DecisionForm, EditForm, NewPassageForm, ProposalForm, ReasonForm, ReleaseForm, ReviewForm
 from .models import Comment, Edition, Evidence, Project, Proposal, ProposalRevision, Release, Review, Version
 from .reader import citations
 
 OPEN = {"open", "changes"}
-PREVIEW_SALT = "common-measure-edition-preview"
+PREVIEW_SALT = "common-measure-edition-preview-v2"
 
 
 def active(project, expected):
@@ -36,7 +36,7 @@ def locked_revision(proposal, expected):
         raise Stale("The proposal changed. Open its current revision and preview again.")
 
 
-def pin(project, entries, *, integrating=False):
+def pin(project, entries):
     result = []
     for selected, use in entries:
         pk = selected.pk if isinstance(selected, Version) else selected
@@ -44,17 +44,15 @@ def pin(project, entries, *, integrating=False):
             artifact__project=project, pk=pk, hidden=False, artifact__hidden=False
         ).first()
         if not version:
-            raise ValidationError(f"Evidence version {pk} is now restricted or unavailable.")
-        if integrating:
-            evidence_allowed(version, use)
+            raise ValidationError("A supporting version is no longer available. Review the proposal or evidence before trying again.")
         result.append((version, use))
     return result
 
 
-def save_edition(project, actor, document, summary, **fields):
+def save_edition(project, actor, document, summary, *, editor_name=None, **fields):
     content.validate(document)
     edition = Edition.objects.create(project=project, parent=project.current, document=document,
-        editor=actor, editor_name=name(actor), summary=summary, **fields)
+        editor=actor, editor_name=editor_name or name(actor), summary=summary, **fields)
     project.current = edition
     project.save(update_fields=["current"])
     return edition
@@ -73,6 +71,18 @@ def with_body(document, anchor, replacement):
     row["body"] = replacement
     content.validate(updated)
     return updated
+
+
+def update_credits(project, passage, pairs, actions):
+    credits = list((passage or {}).get("credits", []))
+    for version, use in pairs:
+        upstream = reuse_ancestors(project, version) if use in {"quotation", "adaptation"} else []
+        credits.append({"name": version.creators, "role": use.title(),
+                        "citation": content.evidence_item(version, use)})
+        for parent in upstream:
+            credits.append({"name": parent.creators, "role": "Upstream creator",
+                            "citation": content.evidence_item(parent, use)})
+    return credits + actions
 
 
 def preview_document(project, document):
@@ -115,6 +125,7 @@ def submit(request, project, anchor=None, proposal_id=None):
                         raise PermissionDenied
                     locked_revision(proposal, data["expected"])
                 document = with_body(live.current.document, anchor, data["replacement"])
+                content.validate_math([content.get_passage(document, anchor)])
                 pairs = pin(live, data["evidence"])
                 if request.POST.get("operation") == "preview":
                     preview = preview_document(live, document)
@@ -259,31 +270,29 @@ def decide(request, project, proposal_id):
                 submitted = revision.replacement
                 replacement = data["replacement"] or submitted
                 document = with_body(live.current.document, proposal.passage, replacement)
-                pairs = pin(live, [(e.version_id, e.use) for e in revision.evidence.all()], integrating=True)
+                content.validate_math([content.get_passage(document, proposal.passage)])
+                pairs = pin(live, [(e.version_id, e.use) for e in revision.evidence.all()])
                 row = content.get_passage(document, proposal.passage)
                 existing = {(c["version"], c["use"]): c for c in row.get("citations", [])}
                 for version, use in pairs:
                     existing[(version.pk, use)] = content.evidence_item(version, use)
                 row["citations"] = list(existing.values())
-                row["credits"] = [{"name": revision.author_name, "role": "Proposed text", "account": proposal.author_id}]
-                row["credits"].extend(
-                    {"name": version.creators, "role": use.title(), "citation": content.evidence_item(version, use)}
-                    for version, use in pairs
-                )
+                editor_name = data["editor_name"] if confirm else name(request.user)
+                actions = [{"name": revision.author_name, "role": "Proposed text", "account": proposal.author_id}]
                 if replacement != submitted:
-                    row["credits"].append({"name": name(request.user), "role": "Editorial rewrite",
-                                           "account": request.user.pk})
-                row["credits"].append({"name": name(request.user), "role": "Integrated by",
-                                       "account": request.user.pk})
+                    actions.append({"name": editor_name, "role": "Editorial rewrite", "account": request.user.pk})
+                actions.append({"name": editor_name, "role": "Integrated by", "account": request.user.pk})
+                row["credits"] = update_credits(live, row, pairs, actions)
                 if confirm:
-                    edition = save_edition(live, request.user, document, data["reason"], submitted=revision)
+                    edition = save_edition(live, request.user, document, data["reason"],
+                                           editor_name=editor_name, submitted=revision)
                     proposal.status = "integrated"
                     proposal.save(update_fields=["status"])
                     event(live, request.user, "proposal-integrated", proposal.pk, data["reason"],
                           edition=edition, proposal_revision=revision)
                     return redirect(reverse("reader", args=[project.pk]) + f"#{proposal.passage}")
                 preview = preview_document(live, document)
-                token = token_for(request, project, f"proposal-{proposal_id}", data)
+                token = token_for(request, project, f"proposal-{proposal_id}", {**data, "editor_name": editor_name})
                 replacement_delta = diff(submitted, replacement, "Submitted text", "Editorial rewrite")
     except Stale as error:
         changes = ""
@@ -297,6 +306,9 @@ def decide(request, project, proposal_id):
         return conflict(request, project, str(error), reverse("decide", args=[project.pk, proposal_id]),
                         changes=changes)
     except ValidationError as error:
+        if confirm:
+            return conflict(request, project, " ".join(error.messages),
+                            reverse("decide", args=[project.pk, proposal_id]))
         apply_error(form, error)
     revision = proposal.current
     original = content.get_passage(revision.base.document, proposal.passage)
@@ -339,31 +351,22 @@ def edit(request, project, anchor=None):
                 if data["position"] > len(document) + 1:
                     raise ValidationError("That position is beyond the end of the manuscript.")
                 # Preserve a previously pinned restricted citation if it was not replaced.
-                pairs = pin(live, data["evidence"], integrating=False)
-                prior_evidence = {(c["version"], c["use"]): c for c in (previous or {}).get("citations", [])}
-                new_citations = []
-                for version, use in pairs:
-                    if (version.pk, use) not in prior_evidence:
-                        evidence_allowed(version, use)
-                    new_citations.append(content.evidence_item(version, use))
+                pairs = pin(live, data["evidence"])
+                selected = {(version.pk, use): content.evidence_item(version, use) for version, use in pairs}
                 if request.POST.get("keep_citations") == "1":
-                    new_pairs = {(c["version"], c["use"]) for c in new_citations}
-                    new_citations.extend(c for pair, c in prior_evidence.items() if pair not in new_pairs)
-                credits = list((previous or {}).get("credits", []))
-                credits.extend(
-                    {"name": version.creators, "role": use.title(),
-                     "citation": content.evidence_item(version, use)}
-                    for version, use in pairs
-                    if (version.pk, use) not in prior_evidence and use != "reference"
-                )
+                    for citation in (previous or {}).get("citations", []):
+                        selected.setdefault((citation["version"], citation["use"]), citation)
+                actions = []
                 if data["attribution"]:
-                    credits.append({"name": data["attribution"], "role": "Additional credit"})
-                credits.append({"name": name(request.user), "role": "Edited by", "account": request.user.pk})
+                    actions.append({"name": data["attribution"], "role": "Additional credit"})
+                actions.append({"name": name(request.user), "role": "Edited by", "account": request.user.pk})
+                credits = update_credits(live, previous, pairs, actions)
                 document.insert(data["position"] - 1, {
                     "id": key, "body": data["replacement"], "title": data["title"], "section": data["section"],
-                    "kind": data["kind"], "credits": credits, "citations": new_citations,
+                    "kind": data["kind"], "credits": credits, "citations": list(selected.values()),
                 })
                 content.validate(document)
+                content.validate_math([content.get_passage(document, key)])
                 if request.POST.get("operation") == "preview":
                     preview = preview_document(live, document)
                 elif request.POST.get("operation") == "submit":
@@ -431,14 +434,20 @@ def release(request, project):
                 require(live, request.user, "editor")
                 document = live.current.document
                 content.validate(document)
+                content.validate_math(document)
                 tag = data["tag"]
                 if Release.objects.filter(project=live, tag=tag).exists():
                     raise ValidationError("That release identifier is already in use.")
                 numbering = content.labels(document)
-                source_versions = {
-                    c["version"]: {k: c[k] for k in ("version", "artifact", "number", "citation")}
-                    for row in document for c in row.get("citations", [])
-                }
+                source_versions = {}
+                for row in document:
+                    linked = row.get("citations", []) + [
+                        credit["citation"] for credit in row.get("credits", []) if credit.get("citation")
+                    ]
+                    for citation in linked:
+                        source_versions[citation["version"]] = {
+                            key: citation[key] for key in ("version", "artifact", "number", "citation")
+                        }
                 manifest = {
                     "schema": "common-measure/release-1", "project": live.pk, "title": live.title,
                     "release": tag, "edition": live.current_id, "releasing_editor": name(request.user),

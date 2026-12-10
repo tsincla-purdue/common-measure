@@ -20,8 +20,8 @@ MANAGE = [sys.executable, str(ROOT / "manage.py")]
 PASSWORD = "chord-demo-2026"
 
 
-def sign_in(browser, url, user):
-    page = browser.new_page()
+def sign_in(browser, url, user, **options):
+    page = browser.new_page(**options)
     page.set_default_timeout(6000)
     page.goto(url + "/account/login/")
     page.get_by_label("Username").fill(user)
@@ -31,26 +31,56 @@ def sign_in(browser, url, user):
     return page
 
 
-def deposit(page, *, title, creator, filename, related=None, note=""):
+def open_deposit_section(page, key):
+    section = page.locator(f'[data-deposit-section="{key}"]')
+    if section.get_attribute("open") is None:
+        section.locator("summary").click()
+    return section
+
+
+def deposit(page, *, title, creator, filename, related=None, note="", multi_file=False):
     kind = page.get_by_label(re.compile(r"^Kind:?$"))
+    is_lean = filename.endswith(".lean")
     if kind.count():
-        kind.select_option("lean" if filename.endswith(".lean") else "note")
+        kind.select_option("lean" if is_lean else "note")
     page.get_by_label(re.compile(r"^Title:?$")).fill(title)
     page.get_by_label("Creators").fill(creator)
-    page.get_by_label("Description").fill("Local acceptance story contribution.")
+    page.get_by_label("Explanation", exact=False).fill("Local acceptance story contribution.")
     page.get_by_label("Rights statement").fill("Fictional acceptance material.")
-    if not filename.endswith(".lean"):
+    if not is_lean:
         page.get_by_label("I have authorization", exact=False).check()
-    page.get_by_label("Change note").fill(note)
-    page.get_by_label("Related passages").select_option(["chord-cauchy"])
+    if note:
+        page.get_by_label("Change note").fill(note)
+    passage = page.get_by_label("Passages (optional)")
+    if not passage.is_visible():
+        page.locator(".deposit-passage summary").click()
+    passage.select_option(["chord-cauchy"])
     if related:
+        open_deposit_section(page, "sources")
         page.get_by_label("Related exact version").select_option(label=related)
         page.get_by_label("Relationship").select_option("formalizes")
+        expect(page.locator('[data-deposit-section="formalization"]')).to_have_attribute("open", "")
         page.get_by_label("Stated theorem or scope").fill("Definition of the affine chord over rationals.")
         page.get_by_label("Known gaps").fill("No transform theorem.")
-    page.locator("[data-files]").set_input_files(str(ROOT / "examples" / filename))
+    open_deposit_section(page, "files")
+    upload = page.locator("[data-files]")
+    example = ROOT / "examples" / filename
+    if multi_file:
+        toggle = page.get_by_role("button", name="Switch to folder selection")
+        toggle.click()
+        expect(upload).to_have_attribute("webkitdirectory", "")
+        page.get_by_role("button", name="Switch to individual files").click()
+        upload.set_input_files([
+            {"name": filename, "mimeType": "text/plain", "buffer": example.read_bytes()},
+            {"name": "scope.txt", "mimeType": "text/plain", "buffer": b"Fictional explanation scope."},
+        ])
+        page.locator("[data-paths]").fill(f"manuscript/{filename}\nnotes/scope.txt")
+    else:
+        upload.set_input_files(str(example))
     page.get_by_role("button", name="Append version" if "/artifact/" in page.url else "Deposit contribution").click()
     expect(page.get_by_role("heading", name=title)).to_be_visible()
+    if multi_file:
+        expect(page.get_by_role("link", name="notes/scope.txt", exact=True)).to_be_visible()
     return page.url
 
 
@@ -71,6 +101,73 @@ def tab_to(page, locator):
             return
         page.keyboard.press("Tab")
     raise AssertionError("Expected link was not reachable with Tab.")
+
+
+def keyboard_activate(page, locator):
+    tab_to(page, locator)
+    page.keyboard.press("Enter")
+
+
+def keyboard_text(page, label, value):
+    tab_to(page, page.get_by_label(label))
+    page.keyboard.insert_text(value)
+
+
+def run_short_notes(browser, url):
+    screenshot_dir = os.environ.get("CM_FORM_SCREENSHOTS")
+    if screenshot_dir:
+        screenshot_dir = Path(screenshot_dir)
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
+    for layout, width, height in [("desktop", 1280, 920), ("narrow", 375, 812)]:
+        for entry in ("lemma", "workshop"):
+            page = sign_in(browser, url, "demo-author", viewport={"width": width, "height": height})
+            if entry == "lemma":
+                keyboard_activate(page, page.locator("#chord-cauchy").get_by_role("link", name="Workshop"))
+            else:
+                project_nav = page.get_by_role("navigation", name="Project", exact=True)
+                keyboard_activate(page, project_nav.get_by_role("link", name="Workshop"))
+            keyboard_activate(page, page.get_by_role("link", name="Deposit contribution"))
+            expect(page.locator("[data-deposit-form]")).to_be_visible()
+            if entry == "lemma":
+                expect(page.locator(".deposit-passage summary")).to_contain_text("Two measures on one chord")
+                expect(page.get_by_label("Passages (optional)")).not_to_be_visible()
+            else:
+                expect(page.get_by_label("Passages (optional)")).to_be_visible()
+                tab_to(page, page.get_by_label("Passages (optional)"))
+                page.keyboard.press("Home")
+                expect(page.get_by_label("Passages (optional)")).to_have_values(["chord-cauchy"])
+            expect(page.get_by_label(re.compile(r"^Kind:?$"))).to_have_value("note")
+            expect(page.get_by_label("Creators")).to_have_value("Ira Reed")
+            expect(page.get_by_label("I have authorization")).not_to_be_checked()
+            title = "Where the symmetry enters" if entry == "lemma" else "A reflection on the chord"
+            keyboard_text(page, re.compile(r"^Title:?$"), title)
+            keyboard_text(page, "Explanation", "Clearing fractions gives z − c₁₋q. Symmetry exchanges q and 1 − q.")
+            keyboard_text(page, "Rights statement", "Fictional note for the TJSM demo.")
+            expect(page.locator("[data-deposit-form] details[open]")).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            if screenshot_dir and entry == "lemma":
+                page.screenshot(path=str(screenshot_dir / f"contribution-{layout}.png"), full_page=True)
+            keyboard_activate(page, page.get_by_role("button", name="Deposit contribution"))
+            expect(page.get_by_role("heading", name=title)).to_be_visible()
+            expect(page.get_by_text("Creators Ira Reed · Deposited by demo-author", exact=False)).to_be_visible()
+            expect(page.get_by_text("Citation only", exact=True)).to_be_visible()
+            expect(page.get_by_role("link", name="chord-cauchy")).to_have_attribute("href", "/p/tjsm/#chord-cauchy")
+            page.close()
+
+    page = sign_in(browser, url, "demo-author", java_script_enabled=False)
+    page.goto(url + "/p/tjsm/workshop/new/")
+    page.get_by_label(re.compile(r"^Title:?$")).fill("Unchanged during correction")
+    page.get_by_label("Explanation").fill("Independent demonstration text.")
+    page.get_by_label("Rights statement").fill("Fictional note.")
+    open_deposit_section(page, "files")
+    page.get_by_label("Full external repository commit").fill("invalid")
+    page.locator("[data-files]").set_input_files(str(ROOT / "examples" / "chord-explanation-v1.txt"))
+    page.get_by_role("button", name="Deposit contribution").click()
+    expect(page.get_by_text("Enter a full 40-digit hexadecimal commit.")).to_be_visible()
+    expect(page.get_by_text("Select your files again", exact=False)).to_be_visible()
+    expect(page.get_by_label("Explanation")).to_have_value("Independent demonstration text.")
+    expect(page.get_by_label("Full external repository commit")).to_have_value("invalid")
+    page.close()
 
 
 def run_story(browser, url):
@@ -108,7 +205,7 @@ def run_story(browser, url):
     author.locator("#chord-cauchy").get_by_role("link", name="Workshop").click()
     author.get_by_role("link", name="Deposit contribution").click()
     first = deposit(author, title="Two chord measures", creator="Ira Reed",
-                    filename="chord-explanation-v1.txt")
+                    filename="chord-explanation-v1.txt", multi_file=True)
     author.get_by_role("link", name="Append version").click()
     second = deposit(author, title="Two chord measures", creator="Ira Reed",
                      filename="chord-explanation-v2.txt", note="Explain the reflection step.")
@@ -176,10 +273,13 @@ def run_story(browser, url):
 
     editor.locator("#chord-cauchy").get_by_role("link", name="Live passage").click()
     editor.locator("#chord-cauchy").get_by_role("link", name="Edit", exact=True).click()
-    editor.get_by_label("Passage text").fill(replacement + "\n\nLive editorial clarification.")
+    live_change = "Live editorial clarification. " + r'<img onerror="alert(1)"> \(\href{javascript:alert(1)}{link}\)'
+    editor.get_by_label("Passage text").fill(replacement + "\n\n" + live_change)
     editor.get_by_label("Change summary").fill("Record a live-only clarification.")
     editor.get_by_role("button", name="Save edition revision").click()
     expect(editor.locator("#chord-cauchy")).to_contain_text("Live editorial clarification.")
+    expect(editor.locator("#chord-cauchy .katex").last).to_be_attached()
+    expect(editor.locator("#chord-cauchy img, #chord-cauchy a[href^='javascript:']")).to_have_count(0)
     editor.locator("#chord-cauchy").get_by_role("link", name="Passage in 0.1").click()
     expect(editor.locator("#chord-cauchy")).to_contain_text("Clearing fractions")
     expect(editor.locator("#chord-cauchy")).not_to_contain_text("Live editorial clarification.")
@@ -317,6 +417,7 @@ def main():
             )
             server, url = start_server(env, port, log)
             try:
+                run_short_notes(browser, url)
                 editor, release_url, frozen, lean, version, proposal = run_story(browser, url)
                 stop_server(server)
                 server, _ = start_server(env, port, log)
@@ -350,7 +451,7 @@ def main():
                 if server.poll() is None:
                     stop_server(server)
                 browser.close()
-    print("Browser story passed, including both layouts, keyboard navigation, concurrent writes, restart and backup restoration.")
+    print("Browser story passed: short notes on both layouts, disclosures, versioned editorial work, concurrent writes, restart and backup restoration.")
 
 
 if __name__ == "__main__":

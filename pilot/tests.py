@@ -10,7 +10,7 @@ from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
-from .models import Appointment, Artifact, Attachment, Comment, Edition, Event, Project, Proposal, Release
+from .models import Appointment, Artifact, Attachment, Comment, Edition, Event, Project, Proposal, Release, Version
 
 
 @override_settings(DEBUG=True, PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -402,3 +402,222 @@ class PilotTests(TestCase):
         self.assertContains(self.client.get(self.url("reader")), 'id="new-statement"')
         self.assertContains(self.client.get(self.url("reader")), "This passage is retired in this edition.")
         self.assertContains(self.client.get(self.url("released", release.tag)), "A later statement.")
+
+    def test_credit_survives_punctuation_followup_and_direct_edit(self):
+        creator, proposer, editor, copyeditor = (self.login(n) for n in ("author", "lean", "editor", "reviewer"))
+        item = self.deposit(creator)
+        self.deposit(creator, self.url("append", item.pk), title="Reflection v2")
+        v2 = item.versions.get(number=2)
+        proposal = self.proposal(proposer, v2, text="Reflect the chord parameter.")
+        self.assertEqual(self.integrate(editor, proposal, self.preview(editor, proposal)).status_code, 302)
+        original = self.release(editor)
+        first = self.client.get(self.url("manifest", "0.1")).content
+        creator.post(reverse("profile"), {"display_name": "Changed creator name"})
+        proposer.post(reverse("profile"), {"display_name": "Changed proposer name"})
+        # Two different proposers may have the same recorded name.
+        copyeditor.post(reverse("profile"), {"display_name": "Ren Fen"})
+        self.project.refresh_from_db()
+        followup = self.proposal(copyeditor, text="Reflect the chord parameter!")
+        exact_link = self.url("version", item.pk, 2)
+        decision = editor.post(self.url("decide", followup.pk), {
+            "base": self.project.current_id, "expected": followup.current_id, "reason": "Punctuation only.",
+            "replacement": "", "action": "integrate", "operation": "preview",
+        })
+        self.assertContains(decision, "Ira Reed · v2")
+        self.assertContains(decision, exact_link)
+        self.assertEqual(self.integrate(editor, followup, decision.context["preview_token"]).status_code, 302)
+        self.assertContains(self.client.get(self.url("reader")), "Ira Reed · v2")
+        second = self.release(editor, "0.2").manifest["passages"][0]["credits"]
+        self.assertTrue(all(credit in second for credit in original.manifest["passages"][0]["credits"]))
+        self.assertIn(self.user("reviewer").pk, [row.get("account") for row in second])
+        self.assertEqual(self.client.get(self.url("manifest", "0.1")).content, first)
+        self.assertEqual(self.edit(editor, evidence_0=v2.pk, use_0="adaptation").status_code, 302)
+        self.assertEqual(self.edit(editor, evidence_0=v2.pk, use_0="adaptation").status_code, 302)
+        reader = self.client.get(self.url("reader"))
+        self.assertContains(reader, "Ira Reed · v2", count=1)
+        self.assertContains(reader, "Edited by: Ari Lark", count=1)
+        self.assertContains(reader, "Proposed text: Ren Fen", count=2)
+        for account in ("lean", "reviewer"):
+            self.assertContains(reader, f"(account {self.user(account).pk})")
+
+    def test_fork_post_requires_exact_reusable_parent_or_offers_independent_note(self):
+        original = self.deposit(reuse=False)
+        v1 = original.versions.get()
+        self.deposit(self.login("author"), self.url("append", original.pk), reuse=True, title="Later reusable version")
+        contributor = self.login("lean")
+        response = contributor.post(self.url("fork", original.pk, 1), self.deposit_data(title="Forged fork"))
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Artifact.objects.filter(parent=v1).exists())
+        parent_page = contributor.get(self.url("version", original.pk, 1))
+        self.assertContains(parent_page, "Write a related note")
+        self.assertNotContains(parent_page, "Fork this version")
+        note_url = self.url("related-note", original.pk, 1)
+        note_form = contributor.get(note_url).context["form"]
+        self.assertFalse(note_form["description"].value())
+        self.assertFalse(note_form["rights"].value())
+        response = contributor.post(note_url, self.deposit_data(title="Independent follow-up", files=[]))
+        self.assertEqual(response.status_code, 302)
+        note = Version.objects.get(title="Independent follow-up")
+        self.assertEqual(note.related_id, v1.pk)
+        self.assertIsNone(note.artifact.parent_id)
+        proposal = self.proposal(contributor, note)
+        editor = self.login("editor")
+        self.assertEqual(self.integrate(editor, proposal, self.preview(editor, proposal)).status_code, 302)
+
+    def test_legacy_fork_and_later_versions_cannot_launder_reuse(self):
+        original = self.deposit(reuse=False).versions.get()
+        parent_v = original
+        for depth in (1, 2):
+            artifact = Artifact.objects.create(project=self.project, collection="workshop", kind="note",
+                                              owner=self.user("lean"), parent=parent_v)
+            parent_v = artifact.versions.create(number=1, depositor=self.user("lean"), title=f"Legacy fork {depth}",
+                                                creators="Ren Fen", description="Legacy", rights="Legacy", reuse=True)
+        later = artifact.versions.create(number=2, depositor=self.user("lean"), title="Later fork",
+                                         creators="Ren Fen", description="Legacy", rights="Legacy", reuse=True)
+        self.deposit(self.login("author"), self.url("append", original.artifact_id), title="Reusable v2")
+        editor = self.login("editor")
+        for version in [parent_v, later]:
+            with self.subTest(version=version.pk):
+                proposal = self.proposal(version=version)
+                count = Edition.objects.count()
+                preview = editor.post(self.url("decide", proposal.pk), {
+                    "base": self.project.current_id, "expected": proposal.current_id, "reason": "Adapt.",
+                    "action": "integrate", "operation": "preview",
+                })
+                self.assertContains(preview, "upstream")
+                self.assertIsNone(preview.context["preview_token"])
+                direct = self.edit(editor, evidence_0=version.pk, use_0="quotation")
+                self.assertContains(direct, "upstream")
+                self.assertEqual(Edition.objects.count(), count)
+                proposal.refresh_from_db()
+                self.assertEqual(proposal.status, "open")
+        self.assertEqual(self.edit(editor, evidence_0=later.pk, use_0="reference").status_code, 302)
+
+    def test_allowed_fork_credits_exact_parent_in_preview_and_release(self):
+        original = self.deposit().versions.get()
+        response = self.login("lean").post(self.url("fork", original.artifact_id, 1),
+                                         self.deposit_data(title="Allowed derivative", creators="Ren Fen"))
+        self.assertEqual(response.status_code, 302)
+        fork = Artifact.objects.get(parent=original).versions.get()
+        proposal = self.proposal(version=fork)
+        editor = self.login("editor")
+        response = editor.post(self.url("decide", proposal.pk), {
+            "base": self.project.current_id, "expected": proposal.current_id, "reason": "Use derivative.",
+            "action": "integrate", "operation": "preview",
+        })
+        self.assertContains(response, "Ira Reed · v1")
+        self.assertContains(response, self.url("version", original.artifact_id, 1))
+        self.assertEqual(self.integrate(editor, proposal, response.context["preview_token"]).status_code, 302)
+        credits = self.release(editor).manifest["passages"][0]["credits"]
+        self.assertIn(original.pk, [credit.get("citation", {}).get("version") for credit in credits])
+
+    def test_hidden_evidence_after_preview_returns_recoverable_conflict(self):
+        editor = self.login("editor")
+        moderator = self.login("moderator")
+        self.grant("moderator", "moderator")
+        version = self.deposit().versions.get()
+        proposal = self.proposal(version=version)
+        self.login("reviewer").post(self.url("review", proposal.pk, 1),
+                                    {"assessment": "supports", "rationale": "Keep the pinned assessment."})
+        revision_id = proposal.current_id
+        for kind, key in [("version", version.pk), ("artifact", version.artifact_id)]:
+            with self.subTest(kind=kind):
+                token = self.preview(editor, proposal)
+                moderator.post(self.url("moderate", kind, key, "hide"), {"reason": "Confidential fixture reason."})
+                response = self.integrate(editor, proposal, token)
+                self.assertContains(response, "no longer available", status_code=409)
+                self.assertContains(response, self.url("decide", proposal.pk), status_code=409)
+                self.assertNotContains(response, "Confidential fixture reason.", status_code=409)
+                self.assertEqual(Project.objects.get(pk="tjsm").current_id, self.project.current_id)
+                proposal.refresh_from_db()
+                self.assertEqual((proposal.status, proposal.current_id), ("open", revision_id))
+                self.assertEqual(proposal.current.reviews.count(), 1)
+                self.assertFalse(Event.objects.filter(action="proposal-integrated").exists())
+                moderator.post(self.url("moderate", kind, key, "restore"), {"reason": "Fixture restore."})
+        token = self.preview(editor, proposal)
+        self.assertEqual(self.integrate(editor, proposal, token).status_code, 302)
+        self.assertEqual(self.integrate(editor, proposal, token).status_code, 409)
+        self.assertEqual(Event.objects.filter(action="proposal-integrated").count(), 1)
+
+    def test_unrenderable_inline_and_display_math_fail_before_writes(self):
+        editor = self.login("editor")
+        author = self.login("author")
+        proposal = self.proposal()
+        for math in [r"\(\frac{x}{y\)", r"\[\frac{x}{y\]"]:
+            with self.subTest(math=math):
+                response = author.post(self.url("propose", "chord-cauchy"), {
+                    "base": self.project.current_id, "expected": 0, "replacement": math,
+                    "explanation": "Proposed math.", "operation": "submit",
+                })
+                self.assertContains(response, "chord-cauchy")
+                self.assertContains(response, "unrenderable")
+                self.assertContains(response, r"\frac{x}{y")
+                self.assertEqual(response.context["form"]["replacement"].value(), math)
+                self.assertContains(self.edit(editor, replacement=math), "unrenderable")
+                decision = editor.post(self.url("decide", proposal.pk), {
+                    "base": self.project.current_id, "expected": proposal.current_id,
+                    "reason": "Rewrite.", "replacement": math, "action": "integrate", "operation": "preview",
+                })
+                self.assertContains(decision, "unrenderable")
+                self.assertIsNone(decision.context["preview_token"])
+        self.assertEqual(Proposal.objects.count(), 1)
+        self.assertEqual(Edition.objects.filter(project=self.project).count(), 1)
+
+    def test_release_revalidates_stored_math_and_fails_closed_when_validator_unavailable(self):
+        editor = self.login("editor")
+        data = {"base": self.project.current_id, "tag": "0.1", "confirm": "on"}
+        edition = self.project.current
+        original = edition.document[0]["body"]
+        edition.document[0]["body"] = r"\[\frac{x}{y\]"
+        edition.save(update_fields=["document"])
+        self.assertContains(editor.post(self.url("release"), data), "unrenderable")
+        self.assertFalse(Release.objects.exists())
+        self.assertFalse(Event.objects.filter(action="release").exists())
+        edition.document[0]["body"] = original
+        edition.save(update_fields=["document"])
+        with patch("subprocess.run", side_effect=FileNotFoundError("node")):
+            self.assertContains(editor.post(self.url("release"), data), "Math validation is unavailable")
+        self.assertFalse(Release.objects.exists())
+        self.assertFalse(Event.objects.filter(action="release").exists())
+        self.assertEqual(self.release(editor).tag, "0.1")
+
+    def test_new_note_has_short_defaults_and_optional_errors_open_their_section(self):
+        author = self.login("author")
+        url = self.url("deposit") + "?passage=chord-cauchy"
+        form_page = author.get(url)
+        self.assertContains(form_page, "Two measures on one chord")
+        self.assertContains(form_page, "Files and links")
+        self.assertEqual(form_page.context["form"]["kind"].value(), "note")
+        self.assertEqual(form_page.context["form"]["creators"].value(), "Ira Reed")
+        self.assertFalse(form_page.context["form"]["reuse"].value())
+        response = author.post(url, self.deposit_data(files=[], reuse=False, commit="bad"))
+        self.assertContains(response, 'data-deposit-section="files" open')
+        self.assertContains(response, "Enter a full 40-digit hexadecimal commit.")
+        self.assertEqual(response.context["form"]["description"].value(), "Clear fractions, then reflect q.")
+        note = self.deposit(author, url, files=[], reuse=False).versions.get()
+        self.assertEqual(note.passages, ["chord-cauchy"])
+        self.assertEqual(note.depositor, self.user("author"))
+        self.assertFalse(note.reuse)
+
+
+    def test_upstream_availability_is_rechecked_at_confirmation(self):
+        original = self.deposit().versions.get()
+        contributor = self.login("lean")
+        response = contributor.post(self.url("fork", original.artifact_id, 1),
+                                    self.deposit_data(title="Permitted derivative", creators="Ren Fen"))
+        self.assertEqual(response.status_code, 302)
+        fork = Artifact.objects.get(parent=original).versions.get()
+        proposal = self.proposal(version=fork)
+        editor = self.login("editor")
+        token = self.preview(editor, proposal)
+        self.grant("moderator", "moderator")
+        moderator = self.login("moderator")
+        moderator.post(self.url("moderate", "version", original.pk, "hide"),
+                       {"reason": "Private upstream fixture."})
+        conflict = self.integrate(editor, proposal, token)
+        self.assertContains(conflict, "An upstream version is unavailable", status_code=409)
+        self.assertNotContains(conflict, "Private upstream fixture.", status_code=409)
+        self.assertFalse(Event.objects.filter(action="proposal-integrated").exists())
+        moderator.post(self.url("moderate", "version", original.pk, "restore"),
+                       {"reason": "Restore upstream fixture."})
+        self.assertEqual(self.integrate(editor, proposal, self.preview(editor, proposal)).status_code, 302)

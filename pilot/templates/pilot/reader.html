@@ -38,13 +38,7 @@
       {% if row.new_section %}<h2 class="section-title">{{ row.section }}</h2>{% endif %}
       <article id="{{ row.id }}" class="passage {{ row.kind }}" tabindex="-1">
         {% include 'pilot/passage_body.html' %}
-        {% if row.credits %}
-        <ul class="credits" aria-label="Passage credits">
-        {% for credit in row.credits %}
-          <li>{{ credit.role }}: {% if credit.citation %}<a href="{% url 'version' project.pk credit.citation.artifact credit.citation.number %}">{{ credit.name }} · v{{ credit.citation.number }}</a>{% else %}{{ credit.name }}{% endif %}</li>
-        {% endfor %}
-        </ul>
-        {% endif %}
+        {% include 'pilot/credits.html' %}
         {% if row.citations %}<ul class="citations" aria-label="Citations">{% include 'pilot/citations.html' with items=row.citations %}</ul>{% endif %}
         <nav class="passage-actions" aria-label="Actions for {{ row.label }}">
           {% include 'pilot/passage_link.html' with tab='sources' label='Sources' %}

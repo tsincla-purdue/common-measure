@@ -4,12 +4,8 @@ for (const element of document.querySelectorAll("[data-math]")) {
   if (!window.katex) break;
   window.katex.render(element.textContent, element, {
     displayMode: element.dataset.math === "display",
-    output: "htmlAndMathml",
+    ...window.commonMeasureMathOptions,
     throwOnError: false,
-    trust: false,
-    strict: "error",
-    maxExpand: 250,
-    maxSize: 12,
   });
   if (element.classList.contains("display-math") && element.scrollWidth > element.clientWidth) {
     element.tabIndex = 0;
@@ -107,3 +103,17 @@ if (contextPanel?.showModal) {
     if (!event.matches && contextPanel.open) contextPanel.close();
   });
 }
+
+const depositKind = document.querySelector("[data-deposit-kind]");
+const formalizationSection = document.querySelector('[data-deposit-section="formalization"]');
+depositKind?.addEventListener("change", () => {
+  if (depositKind.value === "lean") formalizationSection.open = true;
+});
+
+
+const passageSummary = document.querySelector("[data-passage-summary]");
+const passageSelection = document.querySelector(".deposit-passage select");
+passageSelection?.addEventListener("change", () => {
+  passageSummary.textContent = [...passageSelection.selectedOptions].map(option => option.text).join(", ")
+    || "Choose a passage";
+});

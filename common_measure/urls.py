@@ -55,6 +55,8 @@ urlpatterns = [
     route("artifact/<uuid:artifact_id>/collaboration/", artifacts.collaboration, "collaboration", safe=False),
     route("artifact/<uuid:artifact_id>/v/<int:number>/", artifacts.view, "version"),
     route("artifact/<uuid:artifact_id>/v/<int:parent_number>/fork/", artifacts.deposit, "fork", safe=False),
+    route("artifact/<uuid:artifact_id>/v/<int:parent_number>/related-note/", artifacts.deposit,
+          "related-note", safe=False, related_note=True),
     route("attachment/<int:attachment_id>/", artifacts.download, "download"),
     route("attachment/<int:attachment_id>/preview/", artifacts.preview_file, "file-preview"),
     route("proposals/", editorial.proposal_list, "proposals"),

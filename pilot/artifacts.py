@@ -8,8 +8,8 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from . import files
-from .common import account, apply_error, artifact_for, ctx, event, name, require, version_for
+from . import content, files
+from .common import account, apply_error, artifact_for, available_versions, ctx, event, may_fork, name, require, version_for
 from .forms import DepositForm
 from .models import Artifact, Attachment, Comment, Edition, Project, Release, Version
 
@@ -67,10 +67,14 @@ def view(request, project, artifact_id, number):
             "forks": related.filter(artifact__parent=version, number=1),
             "comments": Comment.objects.filter(artifact=artifact).order_by("created"),
         }
+    fork_base = artifact.parent if not restricted else None
+    can_extend_fork = not fork_base or may_fork(project, fork_base)
     response = render(request, "pilot/artifact.html", ctx(
         project, request, artifact=artifact, version=version, versions=versions,
-        restricted=restricted, can_append=not restricted and may_append(artifact, request.user),
+        restricted=restricted, can_append=not restricted and can_extend_fork and may_append(artifact, request.user),
+        upstream_permits_reuse=can_extend_fork,
         owner=request.user.pk == artifact.owner_id,
+        can_fork=request.user.is_authenticated and not restricted and may_fork(project, version),
         page_title="Restricted deposit" if restricted else version.title, **public_data,
     ))
     response["Cache-Control"] = "private, no-store"
@@ -86,76 +90,95 @@ def latest(request, project, artifact_id):
     return redirect("version", project.pk, artifact.pk, version.number)
 
 
-def deposit(request, project, collection=None, artifact_id=None, parent_number=None):
+def deposit(request, project, collection=None, artifact_id=None, parent_number=None, related_note=False):
     artifact = artifact_for(project, artifact_id) if artifact_id else None
-    parent = version_for(project, artifact_id, parent_number) if parent_number else None
+    origin = version_for(project, artifact_id, parent_number) if parent_number else None
+    parent = origin if not related_note else None
+    appending = bool(artifact and not origin)
     if artifact:
-        collection = artifact.collection
+        collection = Artifact.Collection.WORKSHOP if related_note else artifact.collection
     source = collection == Artifact.Collection.SOURCE
-    require(project, request.user, *(["editor"] if source and (not artifact or parent) else []))
-    if artifact and (artifact.hidden or (parent and parent.hidden)):
+    require(project, request.user, *(["editor"] if source and not appending else []))
+    if (artifact and artifact.hidden) or (origin and origin.hidden):
         raise Http404
-    if artifact and not parent and not may_append(artifact, request.user):
+    if appending and not may_append(artifact, request.user):
         raise PermissionDenied
-    previous = artifact.versions.order_by("-number").first() if artifact else None
-    initial = {}
-    if previous and (not previous.hidden or parent):
-        original = parent or previous
-        initial = {key: getattr(original, key) for key in (
-            "title", "creators", "description", "rights", "date_label", "origin", "citation", "passages",
-            "external_url", "commit",
-        )}
+    fork_base = parent or (artifact.parent if appending else None)
+    if fork_base and not may_fork(project, fork_base):
+        raise PermissionDenied("Reuse permission from the pinned fork ancestry is required.")
+
+    initial = {"kind": "reference" if source else "note", "creators": name(request.user)}
+    if appending:
         initial["kind"] = artifact.kind
-        if parent:
-            initial.pop("creators", None)
-    title = "Register source" if source and not artifact else (
-        "Fork exact version" if parent else "Append version" if artifact else "Deposit contribution"
+    previous = artifact.versions.order_by("-number").first() if appending else parent
+    if previous and not previous.hidden:
+        initial.update({key: getattr(previous, key) for key in (
+            "title", "description", "rights", "date_label", "origin", "citation", "passages",
+            "external_url", "commit",
+        )})
+        initial["kind"] = artifact.kind
+        if appending:
+            initial["creators"] = previous.creators
+            if previous.related_id and not source and available_versions(project).filter(pk=previous.related_id).exists():
+                initial.update(related=previous.related_id, relation=previous.relation)
+    title = (
+        "Write a related note" if related_note else "Fork exact version" if parent else
+        "Append version" if appending else "Register source" if source else "Deposit contribution"
     )
-    if not artifact and request.GET.get("passage"):
-        initial["passages"] = [request.GET["passage"]]
-    form = DepositForm(request.POST or None, request.FILES or None, project=project,
-                       source=source, initial=initial)
-    if artifact and not parent:
-        form.fields.pop("kind")
+    passage = None
+    if not appending and project.current:
+        passage = content.get_passage(project.current.document, request.GET.get("passage"))
+        if passage and passage["kind"] != "notice":
+            initial["passages"] = [passage["id"]]
+        else:
+            passage = None
+    form = DepositForm(request.POST if request.method == "POST" else None, request.FILES or None,
+                       project=project, source=source, appending=appending, related_note=related_note,
+                       initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
         written = []
         committed = False
         try:
-            paths = files.prepare_paths(data["files"], data["paths"])
+            paths = data["upload_paths"]
             with transaction.atomic():
-                live_project = Project.objects.get(pk=project.pk)
+                live_project = Project.objects.select_related("current").get(pk=project.pk)
                 if artifact:
                     artifact = artifact_for(live_project, artifact.pk)
                     if artifact.hidden:
                         raise Http404
-                if parent:
-                    parent = version_for(live_project, artifact.pk, parent_number)
-                    if parent.hidden:
+                if origin:
+                    origin = version_for(live_project, artifact.pk, parent_number)
+                    if origin.hidden:
                         raise Http404
-                if artifact and not parent:
+                    parent = origin if not related_note else None
+                fork_base = parent or (artifact.parent if appending else None)
+                if fork_base and not may_fork(live_project, fork_base):
+                    raise PermissionDenied("Reuse permission from the pinned fork ancestry is required.")
+                if appending:
                     require(live_project, request.user)
                     if not may_append(artifact, request.user):
                         raise PermissionDenied
                 else:
                     require(live_project, request.user, *(["editor"] if source else []))
-                related = data["related"]
+                related = origin if related_note else data.get("related")
                 if related and not Version.objects.filter(
                     pk=related.pk, artifact__project=live_project, hidden=False, artifact__hidden=False
                 ).exists():
                     raise ValidationError("The selected related version is now restricted.")
-                if not artifact or parent:
-                    artifact = Artifact.objects.create(project=live_project, collection=collection,
-                        kind=data["kind"], owner=request.user, parent=parent)
-                allowed = {r["id"] for r in live_project.current.document if r["kind"] != "notice"}
+                allowed = {row["id"] for row in live_project.current.document if row["kind"] != "notice"}
                 if set(data["passages"]) - allowed:
                     raise ValidationError("A selected passage is no longer active.")
+                if not appending:
+                    artifact = Artifact.objects.create(project=live_project, collection=collection,
+                        kind=data["kind"], owner=request.user, parent=parent)
                 number = (artifact.versions.order_by("-number").values_list("number", flat=True).first() or 0) + 1
                 fields = {key: data[key] for key in (
                     "title", "creators", "description", "rights", "reuse", "change_note", "date_label",
-                    "citation", "origin", "external_url", "commit", "passages", "related", "relation",
+                    "citation", "origin", "external_url", "commit", "passages",
                 )}
-                if source and not parent and number > 1:
+                fields.update(related=related, relation="related" if related_note else data.get("relation", ""))
+                if source and appending:
                     fields.update(related=artifact.versions.get(number=number - 1), relation="supersedes")
                 version = Version.objects.create(artifact=artifact, number=number, depositor=request.user,
                     formalization={key: data[key] for key in (
@@ -172,9 +195,13 @@ def deposit(request, project, collection=None, artifact_id=None, parent_number=N
             if not committed:
                 for path in written:
                     path.unlink(missing_ok=True)
-    return render(request, "pilot/form.html", ctx(
-        project, request, form=form, page_title=title, multipart=True,
-        parent=parent, submit=title,
+    selected = form["passages"].value() or []
+    passage_names = [label for key, label in form.fields["passages"].choices if key in selected]
+    return render(request, "pilot/deposit.html", ctx(
+        project, request, form=form, page_title=title, submit=title, preselected_passage=passage,
+        passage_names=passage_names,
+        fork_base=fork_base, related_origin=origin if related_note else None,
+        reselect_files=bool(request.FILES), sections=form.sections(),
     ))
 
 

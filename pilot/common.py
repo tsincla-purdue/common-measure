@@ -67,6 +67,32 @@ def model_choice(version):
     return f"{version.title} · v{version.number} · {version.creators}"
 
 
-def evidence_allowed(version, use):
-    if version and use in {"quotation", "adaptation"} and not version.reuse:
-        raise ValidationError("Quotation or adaptation requires reuse permission on the pinned version.")
+def reuse_ancestors(project, version):
+    """Check an exact version and its pinned fork ancestry; return the upstream versions."""
+    upstream = []
+    seen = set()
+    current = version
+    while True:
+        artifact = current.artifact
+        if (artifact.project_id != project.pk or artifact.pk in seen
+                or current.hidden or artifact.hidden):
+            raise ValidationError("An upstream version is unavailable for reuse.")
+        if not current.reuse:
+            if upstream:
+                raise ValidationError("Reuse permission is required on every upstream fork version.")
+            raise ValidationError("Quotation or adaptation requires reuse permission on the pinned version.")
+        seen.add(artifact.pk)
+        if not artifact.parent_id:
+            return upstream
+        current = available_versions(project).filter(pk=artifact.parent_id).first()
+        if not current:
+            raise ValidationError("An upstream version is unavailable for reuse.")
+        upstream.append(current)
+
+
+def may_fork(project, version):
+    try:
+        reuse_ancestors(project, version)
+    except ValidationError:
+        return False
+    return True

@@ -1,12 +1,13 @@
 import re
+from urllib.parse import urlsplit
 
 from django import forms
 from django.conf import settings
-from urllib.parse import urlsplit
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 
 from .common import available_versions, model_choice
+from .files import prepare_paths
 from .content import KINDS, check_text
 from .models import Appointment, Artifact, Evidence
 
@@ -63,11 +64,11 @@ class Uploads(forms.FileField):
 
 
 class DepositForm(forms.Form):
-    kind = forms.ChoiceField(choices=Artifact.Kind.choices)
+    kind = forms.ChoiceField(choices=Artifact.Kind.choices, widget=forms.Select(attrs={"data-deposit-kind": ""}))
     title = forms.CharField(max_length=240)
-    creators = forms.CharField(max_length=360, help_text="Record mathematical or scholarly creators here.")
-    description = area("Description", 12000)
-    rights = area("Rights statement", 3000)
+    creators = forms.CharField(max_length=360)
+    description = area("Explanation", 12000, rows=3)
+    rights = area("Rights statement", 3000, rows=2)
     reuse = forms.BooleanField(label="I have authorization to permit adaptation and reproduction",
                                required=False)
     change_note = forms.CharField(max_length=240, required=False)
@@ -78,7 +79,8 @@ class DepositForm(forms.Form):
                                    assume_scheme="https")
     commit = forms.CharField(label="Full external repository commit", max_length=40, required=False,
         validators=[RegexValidator(r"\A[0-9a-fA-F]{40}\Z", "Enter a full 40-digit hexadecimal commit.")])
-    passages = forms.MultipleChoiceField(label="Related passages", required=False)
+    passages = forms.MultipleChoiceField(label="Passages (optional)", required=False,
+                                         widget=forms.SelectMultiple(attrs={"size": 2}))
     related = VersionChoice(queryset=None, label="Related exact version", required=False)
     relation = forms.ChoiceField(label="Relationship", choices=[
         ("", "Choose if linking a version"), ("explains", "Explains"), ("extends", "Extends"),
@@ -97,7 +99,7 @@ class DepositForm(forms.Form):
     report = area("Check report and optional evidence", 4000, required=False,
                   help_text="A depositor statement about the exact scope above.")
 
-    def __init__(self, *args, project, source=False, **kwargs):
+    def __init__(self, *args, project, source=False, appending=False, related_note=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["passages"].choices = [
             (item["id"], item.get("title") or item["id"])
@@ -105,11 +107,36 @@ class DepositForm(forms.Form):
         ]
         self.fields["related"].queryset = available_versions(project)
         self.source = source
+        self.appending = appending
         if source:
+            self.fields["description"].label = "Description"
             self.fields["origin"].required = True
             self.fields["citation"].required = True
         else:
             self.fields.pop("archive_authorized")
+
+        if appending:
+            self.fields.pop("kind")
+        if related_note:
+            self.fields.pop("related")
+            self.fields.pop("relation")
+            self.fields["kind"].choices = [("note", Artifact.Kind.NOTE.label)]
+
+    def sections(self):
+        groups = [
+            ("files", "Files and links", ("files", "paths", "external_url", "commit", "archive_authorized")),
+            ("sources", "Sources and relationships", ("date_label", "origin", "citation", "related", "relation")),
+            ("formalization", "Formalization and check report",
+             ("theorem", "toolchain", "dependency", "assumptions", "gaps", "report")),
+        ]
+        lean = self["kind"].value() == "lean" if "kind" in self.fields else self.initial.get("kind") == "lean"
+        for key, title, names in groups:
+            fields = [self[field] for field in names if field in self.fields]
+            expanded = any(field.errors or field.value() for field in fields)
+            if self.is_bound and key == "files" and self.files:
+                expanded = True
+            yield {"key": key, "title": title, "fields": fields,
+                   "open": expanded or (self.source and key == "sources") or (lean and key == "formalization")}
 
     def clean_external_url(self):
         url = self.cleaned_data["external_url"]
@@ -127,6 +154,11 @@ class DepositForm(forms.Form):
             self.add_error("theorem", "A check report requires an exact theorem or scope.")
         if bool(data.get("related")) != bool(data.get("relation")):
             self.add_error("relation", "Choose both a related version and its relationship.")
+        if "files" in data and "paths" in data:
+            try:
+                data["upload_paths"] = prepare_paths(data["files"], data["paths"])
+            except ValidationError as error:
+                self.add_error("paths", error)
         return data
 
 

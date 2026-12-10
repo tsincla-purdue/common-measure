@@ -1,6 +1,9 @@
+import json
 import re
+import subprocess
 from collections import Counter
 from copy import deepcopy
+from pathlib import Path
 
 from django.core.exceptions import ValidationError
 from django.urls import reverse
@@ -55,12 +58,67 @@ def validate(document):
             raise ValidationError(f"{row['id']} refers to missing anchors: {', '.join(sorted(missing))}.")
 
 
+PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+
+
+def normalise_math(body):
+    # Keep the existing display-math whitespace handling. An inline math token
+    # containing a blank line should stay intact when the prose is split.
+    def normalise(token):
+        if token[1] is not None:
+            return " ".join(token[0].split())
+        if token[2] is not None:
+            return PARAGRAPH_BREAK.sub(" ", token[0])
+        return token[0]
+
+    return TOKEN.sub(normalise, body)
+
+
+def validate_math(document):
+    expressions = []
+    anchors = []
+    total = 0
+    for row in document:
+        for token in TOKEN.finditer(normalise_math(row["body"])):
+            if token[3]:
+                continue
+            display = token[1] is not None
+            expression = token[1] if display else token[2]
+            size = len(expression.encode("utf-8"))
+            total += size
+            if size > 4096:
+                raise ValidationError(f"{row['id']} has a math expression exceeding 4096 bytes: {expression[:80]}…")
+            if total > 256 * 1024 or len(expressions) >= 512:
+                raise ValidationError(f"Math validation reached the edition limit at {row['id']}.")
+            expressions.append((expression, display))
+            anchors.append(row["id"])
+    if not expressions:
+        return
+    helper = Path(__file__).with_name("validate_math.cjs").resolve()
+    try:
+        result = subprocess.run(["node", "--max-old-space-size=96", str(helper)],
+                                input=json.dumps(expressions).encode(),
+                                capture_output=True, timeout=5, check=True)
+        error = json.loads(result.stdout)
+        if error is None:
+            return
+        index = error["index"]
+        reason = error["reason"]
+        if type(index) is not int or not 0 <= index < len(expressions) or not isinstance(reason, str):
+            raise ValueError("Invalid math validator response")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        raise ValidationError("Math validation is unavailable. Check local Node.js and KaTeX, then try again.") from exc
+    expression, display = expressions[index]
+    snippet = expression if len(expression) <= 160 else expression[:160] + "…"
+    mode = "display" if display else "inline"
+    raise ValidationError(f"{anchors[index]} contains unrenderable {mode} math: {snippet}. {reason}")
+
+
 def render_body(body, numbering, anchor_prefix=""):
     # Plain text is escaped. Math source stays text until the local KaTeX client typesets it.
     blocks = []
-    # Paragraph breaks within display math are whitespace, not block boundaries.
-    body = TOKEN.sub(lambda token: " ".join(token[0].split()) if token[1] else token[0], body)
-    for block in re.split(r"\n[ \t]*\n", body):
+    body = normalise_math(body)
+    for block in PARAGRAPH_BREAK.split(body):
         parts = []
         offset = 0
         for token in TOKEN.finditer(block):
@@ -79,11 +137,43 @@ def render_body(body, numbering, anchor_prefix=""):
     return mark_safe("".join(blocks))
 
 
+def display_credits(credits):
+    # The edition keeps individual records. Collapse identified repetitions only in the display.
+    displayed = []
+    identified = {}
+    for credit in credits:
+        citation = credit.get("citation")
+        key = None
+        if citation:
+            key = (credit["role"], credit.get("account"), citation["artifact"], citation["number"])
+        elif credit.get("account"):
+            key = (credit["role"], credit["account"])
+        if key is not None and key in identified:
+            names = identified[key]["names"]
+            if credit["name"] not in names:
+                names.append(credit["name"])
+            continue
+        item = {**credit, "names": [credit["name"]]}
+        displayed.append(item)
+        if key is not None:
+            identified[key] = item
+    names = Counter(
+        (credit["role"], alias) for credit in displayed if credit.get("account")
+        for alias in credit["names"]
+    )
+    for credit in displayed:
+        credit["show_account"] = credit.get("account") and any(
+            names[(credit["role"], alias)] > 1 for alias in credit["names"]
+        )
+    return displayed
+
+
 def presentation(document, preview=False, numbering=None):
     numbering = numbering if numbering is not None else labels(document)
     rows = deepcopy(document)
     previous = None
     for row in rows:
+        row["display_credits"] = display_credits(row.get("credits", []))
         row["label"] = numbering[row["id"]]
         row["new_section"] = row["section"] != previous
         row["html"] = render_body(row["body"], numbering, "preview-" if preview else "")

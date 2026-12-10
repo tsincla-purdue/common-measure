@@ -1,0 +1,49 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>{{ page_title }}</h1>
+{% if fork_base %}
+<p>Forked from <a href="{% url 'version' project.pk fork_base.artifact_id fork_base.number %}">{{ fork_base.title }} · v{{ fork_base.number }}</a> by {{ fork_base.creators }}. The pinned upstream permissions apply to every version of this fork.</p>
+{% elif related_origin %}
+<p>Independent note linked to <a href="{% url 'version' project.pk related_origin.artifact_id related_origin.number %}">{{ related_origin.title }} · v{{ related_origin.number }}</a>. Use your own explanation and record its terms below.</p>
+{% endif %}
+<form method="post" enctype="multipart/form-data" class="stack deposit-form" data-deposit-form>
+  {% csrf_token %}
+  {{ form.non_field_errors }}
+  {% if preselected_passage %}
+  <details class="deposit-passage"{% if form.passages.errors %} open{% endif %}>
+    <summary><span data-passage-summary>{{ passage_names|join:", "|default:"Choose a passage" }}</span> <span class="muted">Change</span></summary>
+    {{ form.passages.as_field_group }}
+  </details>
+  {% else %}
+  <div>{{ form.passages.as_field_group }}</div>
+  {% endif %}
+  <div class="deposit-heading-fields">
+    {% if form.kind %}<div>{{ form.kind.as_field_group }}</div>{% endif %}
+    <div>{{ form.title.as_field_group }}</div>
+    <div>{{ form.creators.as_field_group }}</div>
+  </div>
+  <div>{{ form.description.as_field_group }}</div>
+  {% if form.appending %}<div>{{ form.change_note.as_field_group }}</div>{% endif %}
+  <div>{{ form.rights.as_field_group }}</div>
+  <div class="deposit-reuse">
+    {{ form.reuse.errors }}
+    <label>{{ form.reuse }} {{ form.reuse.label }}</label>
+    <p class="helptext">Citation only unless you grant reuse under these terms.</p>
+  </div>
+  <div class="deposit-options">
+    {% for section in sections %}
+      <details data-deposit-section="{{ section.key }}"{% if section.open %} open{% endif %}>
+        <summary>{{ section.title }}</summary>
+        <div class="deposit-option-fields">
+          {% if section.key == 'files' and reselect_files %}<p class="helptext">Select your files again before resubmitting. The other entries are still here.</p>{% endif %}
+          {% for field in section.fields %}
+            <div>{{ field.as_field_group }}</div>
+            {% if field.name == 'files' %}<button type="button" data-folder-toggle hidden>Switch to folder selection</button>{% endif %}
+          {% endfor %}
+        </div>
+      </details>
+    {% endfor %}
+  </div>
+  <button class="button">{{ submit }}</button>
+</form>
+{% endblock %}
