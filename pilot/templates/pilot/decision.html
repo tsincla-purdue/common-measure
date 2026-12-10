@@ -1,0 +1,19 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<a class="back" href="{% url 'proposal-revision' project.pk proposal.pk revision.number %}">← Proposal {{ proposal.pk }}, revision {{ revision.number }}</a>
+<h1>Editorial decision</h1>
+<div class="compare">
+  <section><h2>Live passage</h2><pre class="source-text">{{ live_row.body }}</pre></section>
+  <section><h2>Submitted replacement</h2><pre class="source-text">{{ revision.replacement }}</pre></section>
+</div>
+{% if base_delta %}<details open><summary>Changes since submission</summary><pre class="source-text">{{ base_delta }}</pre></details>{% endif %}
+<form method="post" class="stack">{% csrf_token %}{{ form.as_div }}<button name="operation" value="preview">Preview integration or record decision</button></form>
+{% if delta %}<h2>Editorial changes to the submitted text</h2><pre class="source-text">{{ delta }}</pre>{% endif %}
+{% if preview %}
+  {% include 'pilot/preview.html' %}
+  <form class="actions" method="post">{% csrf_token %}
+    <input type="hidden" name="preview_token" value="{{ preview_token }}">
+    <button class="button" name="operation" value="apply">Integrate previewed revision</button>
+  </form>
+{% endif %}
+{% endblock %}

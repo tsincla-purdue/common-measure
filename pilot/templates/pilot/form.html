@@ -1,0 +1,12 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+{% if back %}<a class="back" href="{{ back }}">← Back</a>{% endif %}
+<h1>{{ page_title }}</h1>
+{% if reviewed %}<h2>Submitted text</h2><pre class="source-text">{{ reviewed.replacement }}</pre>{% endif %}
+<form method="post" class="stack">
+  {% csrf_token %}
+  {% if base %}<input type="hidden" name="base" value="{{ base }}">{% endif %}
+  {{ form.as_div }}
+  <button class="button">{{ submit }}</button>
+</form>
+{% endblock %}

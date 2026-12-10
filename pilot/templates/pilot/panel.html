@@ -1,0 +1,36 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<a class="back" data-context-back href="{{ back }}">← Return to passage</a>
+<h1>{{ page_title }}</h1>
+<p class="muted">{{ row.title|default:row.id }}</p>
+<nav class="actions" aria-label="Passage context">
+  <a data-context-next href="{{ context_prefix }}/sources/" {% if tab == 'sources' %}aria-current="page"{% endif %}>Sources</a>
+  <a data-context-next href="{{ context_prefix }}/workshop/" {% if tab == 'workshop' %}aria-current="page"{% endif %}>Workshop</a>
+  <a data-context-next href="{{ context_prefix }}/history/" {% if tab == 'history' %}aria-current="page"{% endif %}>History</a>
+  {% if live_panel and row.kind != "notice" %}<a data-context-next href="{{ context_prefix }}/suggest/" {% if tab == 'suggest' %}aria-current="page"{% endif %}>Suggest a change</a>{% endif %}
+</nav>
+{% if tab == 'sources' %}
+  <ul class="records">{% include 'pilot/citations.html' with items=citations %}</ul>
+  {% if not citations %}<p>No citations for this passage.</p>{% endif %}
+  <h2>Related workshop contributions</h2>
+  {% include 'pilot/related.html' with entries=workshop %}
+{% elif tab == 'workshop' %}
+  {% include 'pilot/related.html' with entries=workshop %}
+  {% if user.is_authenticated %}<p><a class="button" href="{% url 'deposit' project.pk %}?passage={{ anchor }}">Deposit contribution</a></p>{% endif %}
+{% elif tab == 'history' %}
+  <ol class="records">
+  {% for item in history %}
+    <li><a href="{% url 'historical' project.pk item.pk %}#{{ anchor }}">Revision {{ item.pk }}</a>
+      <p>{{ item.summary }} <span class="muted">{{ item.editor_name }} · {{ item.created|date:"j M Y, H:i T" }}</span></p>
+      {% if item.restored_from_id %}<a href="{% url 'historical' project.pk item.restored_from_id %}#{{ anchor }}">Restored from revision {{ item.restored_from_id }}</a>{% endif %}
+      {% if "editor" in roles %}<p><a href="{% url 'restore' project.pk item.pk %}?passage={{ anchor }}">Restore this passage</a></p>{% endif %}
+      {% if item.submitted_id %}<a href="{% url 'proposal-revision' project.pk item.submitted.proposal_id item.submitted.number %}">Integrated proposal revision</a>{% endif %}
+    </li>
+  {% endfor %}
+  </ol>
+{% else %}
+  {% if user.is_authenticated and row.kind != 'notice' %}<p><a class="button" href="{% url 'propose' project.pk anchor %}">Propose a replacement</a></p>
+  {% elif not user.is_authenticated %}<p><a href="{% url 'login' %}?next={{ request.path|urlencode }}">Sign in to propose a replacement</a></p>{% endif %}
+  <ul class="records">{% for item in proposals %}<li><a href="{% url 'proposal' project.pk item.pk %}">Proposal {{ item.pk }}</a> · {{ item.get_status_display }}</li>{% empty %}<li>No proposals for this passage.</li>{% endfor %}</ul>
+{% endif %}
+{% endblock %}

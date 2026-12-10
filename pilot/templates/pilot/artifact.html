@@ -1,0 +1,96 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<a class="back" href="{% if artifact.collection == 'source' %}{% url 'sources' project.pk %}{% else %}{% url 'workshop' project.pk %}{% endif %}">← {% if artifact.collection == 'source' %}Sources{% else %}Workshop{% endif %}</a>
+<p class="edition-state">{{ artifact.get_collection_display }} · {{ artifact.get_kind_display }} · Version {{ version.number }}</p>
+<h1>{{ page_title }}</h1>
+{% if restricted %}
+  <p>This version is restricted. Its permanent identifier remains available.</p>
+{% else %}
+  <p class="muted">Creators {{ version.creators }} · Deposited by {{ version.depositor.username }} · {{ version.created|date:"j F Y" }}</p>
+  {% if explanation %}
+    <div class="passage-text workshop-explanation">{{ explanation }}</div>
+  {% else %}
+    <p class="pre-line">{{ version.description }}</p>
+  {% endif %}
+  <dl class="metadata">
+    {% if version.change_note %}<dt>Version note</dt><dd>{{ version.change_note }}</dd>{% endif %}
+    {% if version.date_label %}<dt>Source date</dt><dd>{{ version.date_label }}</dd>{% endif %}
+    {% if version.origin %}<dt>Origin</dt><dd>{{ version.origin }}</dd>{% endif %}
+    {% if version.citation %}<dt>Citation</dt><dd>{{ version.citation }}</dd>{% endif %}
+    <dt>Rights statement</dt><dd>{{ version.rights }}</dd>
+    <dt>Reuse permission</dt><dd>{% if version.reuse %}Adaptation and reproduction permitted by depositor{% else %}Citation only{% endif %}</dd>
+    {% if version.external_url %}<dt>External link</dt><dd><a rel="nofollow noreferrer" href="{{ version.external_url }}">{{ version.external_url }}</a>{% if version.commit %}<br>Commit <code>{{ version.commit }}</code>{% endif %}</dd>{% endif %}
+    {% if artifact.parent %}<dt>Forked from</dt><dd>{% if artifact.parent.artifact.project_id == project.pk %}<a href="{% url 'version' project.pk artifact.parent.artifact_id artifact.parent.number %}">Parent version {{ artifact.parent.number }}</a>{% if not artifact.parent.hidden and not artifact.parent.artifact.hidden %} · {{ artifact.parent.creators }}{% endif %}{% else %}Upstream version unavailable{% endif %}. {% if not upstream_permits_reuse %}Reuse through this fork is unavailable.{% else %}Pinned upstream permissions also apply.{% endif %}</dd>{% endif %}
+    {% if version.related %}<dt>{{ version.relation|capfirst }}</dt><dd><a href="{% url 'version' project.pk version.related.artifact_id version.related.number %}">Related version {{ version.related.number }}</a>{% if not version.related.hidden and not version.related.artifact.hidden %} · {{ version.related.title }}{% endif %}</dd>{% endif %}
+    {% if version.passages %}<dt>Passages</dt><dd>{% for anchor in version.passages %}<a href="{% url 'reader' project.pk %}#{{ anchor }}">{{ anchor }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+  </dl>
+  {% if version.formalization or artifact.kind == 'lean' %}
+    <h2>Formalization scope</h2>
+    <p>{% if version.formalization.report %}Depositor’s check report{% else %}Deposited formalization material{% endif %}. Common Measure does not execute or verify uploaded code.</p>
+    <dl class="metadata">
+      {% if version.formalization.theorem %}<dt>Theorem or scope</dt><dd class="pre-line">{{ version.formalization.theorem }}</dd>{% endif %}
+      {% if version.formalization.toolchain %}<dt>Lean toolchain</dt><dd>{{ version.formalization.toolchain }}</dd>{% endif %}
+      {% if version.formalization.dependency %}<dt>Dependency revision</dt><dd>{{ version.formalization.dependency }}</dd>{% endif %}
+      {% if version.formalization.assumptions %}<dt>Assumptions</dt><dd class="pre-line">{{ version.formalization.assumptions }}</dd>{% endif %}
+      {% if version.formalization.gaps %}<dt>Known gaps</dt><dd class="pre-line">{{ version.formalization.gaps }}</dd>{% endif %}
+      {% if version.formalization.report %}<dt>Report and evidence</dt><dd class="pre-line">{{ version.formalization.report }}</dd>{% endif %}
+    </dl>
+  {% endif %}
+  {% if version.files.all %}
+  <h2>Archived files</h2>
+  <ul class="records">{% for file in version.files.all %}
+    <li><a href="{% url 'download' project.pk file.pk %}">{{ file.path }}</a> <span class="muted">{{ file.size }} bytes · {{ file.media_type }}</span>
+      {% if file.media_type == "text/plain" %} <a href="{% url 'file-preview' project.pk file.pk %}" aria-label="Preview {{ file.path }}">Preview</a>{% endif %}
+      <div class="muted hash">SHA-256 <code>{{ file.digest }}</code></div>
+    </li>{% endfor %}
+  </ul>
+  {% endif %}
+{% endif %}
+<nav class="actions" aria-label="Deposit actions">
+  {% if can_append %}<a href="{% url 'append' project.pk artifact.pk %}">Append version</a>{% endif %}
+  {% if user.is_authenticated %}
+    {% if not restricted %}
+      {% if can_fork %}
+        {% if artifact.collection == 'workshop' or 'editor' in roles %}<a href="{% url 'fork' project.pk artifact.pk version.number %}">Fork this version</a>{% endif %}
+      {% else %}<a href="{% url 'related-note' project.pk artifact.pk version.number %}">Write a related note</a>{% endif %}
+      <a href="{% url 'flag' project.pk 'version' version.pk %}">Report version</a>
+    {% endif %}
+    {% if 'moderator' in roles %}
+      {% if version.hidden %}<a href="{% url 'moderate' project.pk 'version' version.pk 'restore' %}">Restore version</a>
+      {% else %}<a href="{% url 'moderate' project.pk 'version' version.pk 'hide' %}">Hide version</a>{% endif %}
+      {% if artifact.hidden %}<a href="{% url 'moderate' project.pk 'artifact' artifact.pk 'restore' %}">Restore deposit</a>
+      {% else %}<a href="{% url 'moderate' project.pk 'artifact' artifact.pk 'hide' %}">Hide deposit</a>{% endif %}
+      {% if artifact.locked %}<a href="{% url 'moderate' project.pk 'artifact' artifact.pk 'reopen' %}">Reopen discussion</a>
+      {% else %}<a href="{% url 'moderate' project.pk 'artifact' artifact.pk 'lock' %}">Lock discussion</a>{% endif %}
+    {% endif %}
+  {% endif %}
+</nav>
+{% if owner and not artifact.hidden %}
+<details><summary>Manage collaborators</summary>
+<ul>{% for collaborator in artifact.collaborators.all %}<li>{{ collaborator.username }}</li>{% empty %}<li>No collaborators.</li>{% endfor %}</ul>
+<form method="post" action="{% url 'collaboration' project.pk artifact.pk %}" class="filters">{% csrf_token %}
+  <label>Account username<input name="username" required maxlength="150"></label>
+  <button name="change" value="grant">Grant access</button><button name="change" value="revoke">Revoke access</button>
+</form>
+</details>
+{% endif %}
+<h2>Version history</h2>
+<ol class="records">{% for old in versions %}
+  <li><a href="{% url 'version' project.pk artifact.pk old.number %}" {% if old.pk == version.pk %}aria-current="page"{% endif %}>Version {{ old.number }}</a>
+    {% if old.hidden or artifact.hidden %} · Restricted{% else %}
+    <span class="muted"> · {{ old.created|date:"j M Y" }}</span>{% if old.change_note %} · {{ old.change_note }}{% endif %}{% endif %}
+  </li>{% endfor %}
+</ol>
+{% if not restricted %}
+  <h2>Related contributions</h2>
+  {% include 'pilot/related.html' with entries=related_entries %}
+  {% if forks %}<h3>Forks</h3>{% include 'pilot/related.html' with entries=forks %}{% endif %}
+  <h2>Editorial use of this version</h2>
+  <ul class="records">
+    {% for edition, row, reference in uses %}<li><a href="{% url 'historical' project.pk edition.pk %}#{{ row.id }}">Edition {{ edition.pk }} · {{ row.title|default:row.id }}</a>{% include 'pilot/use_label.html' %}</li>{% endfor %}
+    {% for release, row, reference in release_uses %}<li><a href="{% url 'released' project.pk release.tag %}#{{ row.id }}">Release {{ release.tag }} · {{ row.title|default:row.id }}</a>{% include 'pilot/use_label.html' %}</li>{% endfor %}
+    {% if not uses and not release_uses %}<li>No editorial uses recorded.</li>{% endif %}
+  </ul>
+  {% include 'pilot/discussion.html' with target_kind='artifact' target_id=artifact.pk comment_kind='artifact-comment' locked=artifact.locked %}
+{% endif %}
+{% endblock %}

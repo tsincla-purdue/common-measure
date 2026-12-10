@@ -1,0 +1,66 @@
+{% extends 'pilot/base.html' %}
+{% block main_class %}reading-page{% endblock %}
+{% block body %}
+<div class="reading-grid">
+  <aside class="contents">
+    <nav aria-label="Table of contents">
+      <h2>Contents</h2>
+      <ol>
+      {% for row in rows %}{% if row.new_section %}<li><a href="#{{ row.id }}">{{ row.section }}</a></li>{% endif %}{% endfor %}
+      </ol>
+    </nav>
+    <nav aria-label="Editions">
+      <h2>Editions</h2>
+      <ul>
+        <li><a href="{% url 'reader' project.pk %}" {% if not release and not historical %}aria-current="page"{% endif %}>Live edition</a></li>
+        {% for item in releases %}<li><a href="{% url 'released' project.pk item.tag %}" {% if release.pk == item.pk %}aria-current="page"{% endif %}>Release {{ item.tag }}</a></li>{% endfor %}
+      </ul>
+    </nav>
+  </aside>
+  <div class="manuscript">
+    <header class="title-block">
+      <p class="edition-state">{% if release %}Release {{ release.tag }}{% elif historical %}Edition revision {{ edition.pk }}{% else %}Live edition{% endif %}</p>
+      <h1>{{ release.manifest.title|default:project.title }}</h1>
+      {% if release %}
+        <p class="edition-meta">{{ release.manifest.citation }} <a href="{% url 'manifest' project.pk release.tag %}">JSON manifest</a></p>
+      {% elif edition %}<p class="edition-meta">Revision {{ edition.pk }} · {{ edition.created|date:"j F Y" }}</p>{% endif %}
+      {% if 'editor' in roles %}
+      <nav class="actions" aria-label="Edition management">
+        {% if not historical and not release %}
+        <a href="{% url 'new-passage' project.pk %}">Add passage</a>
+        <a href="{% url 'release' project.pk %}">Preview release</a>
+        {% else %}<a href="{% url 'restore' project.pk edition.pk %}">Restore this revision</a>{% endif %}
+        <a href="{% url 'proposals' project.pk %}">Proposals</a>
+      </nav>
+      {% endif %}
+    </header>
+    {% for row in rows %}
+      {% if row.new_section %}<h2 class="section-title">{{ row.section }}</h2>{% endif %}
+      <article id="{{ row.id }}" class="passage {{ row.kind }}" tabindex="-1">
+        {% include 'pilot/passage_body.html' %}
+        {% include 'pilot/credits.html' %}
+        {% if row.citations %}<ul class="citations" aria-label="Citations">{% include 'pilot/citations.html' with items=row.citations %}</ul>{% endif %}
+        <nav class="passage-actions" aria-label="Actions for {{ row.label }}">
+          {% include 'pilot/passage_link.html' with tab='sources' label='Sources' %}
+          {% include 'pilot/passage_link.html' with tab='workshop' label='Workshop' %}
+          {% include 'pilot/passage_link.html' with tab='history' label='History' %}
+          {% if not release and not historical and row.kind != 'notice' %}
+          {% include 'pilot/passage_link.html' with tab='suggest' label='Suggest a change' %}
+          {% endif %}
+          <a href="#{{ row.id }}" data-copy>Copy link</a>
+          {% if release or historical %}
+            <a href="{% url 'reader' project.pk %}#{{ row.id }}">Live passage</a>
+          {% else %}
+            {% for tag in row.release_tags %}<a href="{% url 'released' project.pk tag %}#{{ row.id }}">Passage in {{ tag }}</a>{% endfor %}
+            {% if 'editor' in roles %}<a href="{% url 'edit' project.pk row.id %}">Edit</a>{% endif %}
+          {% endif %}
+        </nav>
+      </article>
+    {% empty %}<p>The manuscript has no passages yet.</p>{% endfor %}
+  </div>
+</div>
+<dialog id="passage-context" aria-labelledby="context-title">
+  <button type="button" data-context-close>Close</button>
+  <div data-context-content></div>
+</dialog>
+{% endblock %}

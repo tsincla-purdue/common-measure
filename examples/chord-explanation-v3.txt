@@ -1,0 +1,1 @@
+Let \(x=z-a\) and \(y=z-b\). Clearing fractions in \(((1-q)/x+q/y)^{-1}\) gives numerator \(xy\) and denominator \((1-q)y+qx=z-c_{1-q}\). Symmetry permits \(q\mapsto1-q\). If \(a=b\) and \(z>a\), both chord transforms equal \((z-a)^{-1}\), so the identity still holds using the diagonal logarithmic mean.

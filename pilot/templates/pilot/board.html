@@ -1,0 +1,17 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>Project administration</h1>
+<p><a href="{% url 'policy' project.pk %}">Amend editorial policy</a></p>
+<h2>Account lookup</h2>
+<form method="get" class="actions">
+  <label for="lookup">Exact username</label><input id="lookup" name="username" value="{{ lookup }}">
+  <button>Find account</button>
+</form>
+{% if found %}<p>{{ found.get_full_name|default:found.username }} ({{ found.username }})</p>{% elif lookup %}<p>No matching account.</p>{% endif %}
+<h2>Change an appointment</h2>
+<form method="post" class="stack">{% csrf_token %}{{ form.as_div }}<button class="button">Save appointment change</button></form>
+<h2>Current appointments</h2>
+<ul class="records">{% for item in appointments %}<li>{{ item.account.username }} · {{ item.get_role_display }} · {{ item.started|date:"j M Y" }}</li>{% empty %}<li>No appointments.</li>{% endfor %}</ul>
+<h2>Administration log</h2>
+<ol class="records">{% for item in logs %}<li>{{ item.action }} · {{ item.target }}{% if item.account %} · {{ item.account.username }}{% endif %}<p>{{ item.reason }}</p><span class="muted">{{ item.actor.username }} · {{ item.created|date:"j M Y, H:i T" }}</span></li>{% empty %}<li>No changes recorded.</li>{% endfor %}</ol>
+{% endblock %}

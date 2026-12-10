@@ -1,0 +1,37 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<a class="back" href="{% url 'reader' project.pk %}#{{ proposal.passage }}">← Live passage</a>
+<h1>{{ page_title }}</h1>
+<p class="edition-state">{{ proposal.get_status_display }} · Revision {{ revision.number }}{% if revision.pk != proposal.current_id %} (historical){% endif %}</p>
+<p>{{ revision.author_name }} · {{ revision.created|date:"j M Y, H:i T" }} · <a href="{% url 'historical' project.pk revision.base_id %}#{{ proposal.passage }}">Base edition {{ revision.base_id }}</a></p>
+<p class="pre-line">{{ revision.explanation }}</p>
+<nav class="actions" aria-label="Proposal revisions">{% for item in proposal.revisions.all %}
+<a href="{% url 'proposal-revision' project.pk proposal.pk item.number %}" {% if item.pk == revision.pk %}aria-current="page"{% endif %}>Revision {{ item.number }}</a>{% endfor %}</nav>
+<nav class="actions" aria-label="Proposal actions">
+  {% if actionable %}
+    {% if user.pk == proposal.author_id %}<a href="{% url 'revise' project.pk proposal.pk %}">Revise proposal</a><a href="{% url 'withdraw' project.pk proposal.pk %}">Withdraw proposal</a>{% endif %}
+    {% if 'editor' in roles %}<a class="button" href="{% url 'decide' project.pk proposal.pk %}">Make editorial decision</a>{% endif %}
+  {% endif %}
+  {% if can_review %}<a href="{% url 'review' project.pk proposal.pk revision.number %}">Record mathematical review</a>{% endif %}
+  {% if user.is_authenticated %}<a href="{% url 'flag' project.pk 'revision' revision.pk %}">Report revision</a>{% endif %}
+  {% if 'moderator' in roles %}<a href="{% url 'moderate' project.pk 'proposal' proposal.pk proposal.locked|yesno:'reopen,lock' %}">{{ proposal.locked|yesno:"Reopen discussion,Lock discussion" }}</a>{% endif %}
+</nav>
+<h2>Pinned evidence</h2>
+<ul class="citations">{% include 'pilot/citations.html' with items=evidence %}{% if not evidence %}<li>No evidence versions attached.</li>{% endif %}</ul>
+<h2>Compare source</h2>
+<div class="compare">
+  <section><h3>Original passage</h3><pre class="source-text">{{ original.body }}</pre></section>
+  <section><h3>Submitted replacement</h3><pre class="source-text">{{ revision.replacement }}</pre></section>
+</div>
+<details open><summary>Source diff</summary><pre class="source-text">{{ delta|default:"No text changes." }}</pre></details>
+{% if live_delta %}<details><summary>Changes in the live passage since submission</summary><pre class="source-text">{{ live_delta }}</pre></details>{% endif %}
+{% include 'pilot/preview.html' with target=proposal.passage %}
+<h2>Mathematical reviews of revision {{ revision.number }}</h2>
+<ul class="records">{% for review in reviews %}<li><strong>{{ review.get_assessment_display|default:review.assessment|capfirst }}</strong><p class="pre-line">{{ review.rationale }}</p><span class="muted">{{ review.name }} · {{ review.created|date:"j M Y, H:i T" }}</span></li>{% empty %}<li>No mathematical reviews for this revision.</li>{% endfor %}</ul>
+<h2>Editorial record</h2>
+<ul class="records">{% for decision in decisions %}<li>{{ decision.action }} · {{ decision.actor.username }} · {{ decision.created|date:"j M Y, H:i T" }}
+{% if decision.reason %}<p>{{ decision.reason }}</p>{% endif %}
+{% if decision.edition_id %}<a href="{% url 'historical' project.pk decision.edition_id %}#{{ proposal.passage }}">Resulting edition {{ decision.edition_id }}</a>{% endif %}
+</li>{% empty %}<li>No decisions for this revision.</li>{% endfor %}</ul>
+{% include 'pilot/discussion.html' with target_kind='revision' target_id=revision.pk comment_kind='proposal-comment' locked=proposal.locked %}
+{% endblock %}

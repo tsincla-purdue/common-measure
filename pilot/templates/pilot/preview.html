@@ -1,0 +1,11 @@
+<section class="preview" aria-label="Rendered preview">
+<h2>Rendered preview</h2>
+{% for row in preview %}
+  {% if row.new_section %}<h3 class="section-title">{{ row.section }}</h3>{% endif %}
+  <article id="preview-{{ row.id }}" class="passage {{ row.kind }} {% if row.id == target %}preview-target{% endif %}">
+    {% include 'pilot/passage_body.html' %}
+    {% include 'pilot/credits.html' %}
+    {% if row.citations %}<ul class="citations">{% for item in row.citations %}<li><a href="{{ item.url }}">{{ item.citation }} · v{{ item.number }}</a> · {{ item.use }}{% if item.restricted %} · restricted{% endif %}</li>{% endfor %}</ul>{% endif %}
+  </article>
+{% endfor %}
+</section>

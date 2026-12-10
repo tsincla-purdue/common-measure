@@ -1,0 +1,1 @@
+Let \(x=z-a\) and \(y=z-b\). Clearing fractions in \(((1-q)/x+q/y)^{-1}\) gives numerator \(xy\) and denominator \((1-q)y+qx=z-c_{1-q}\). Symmetry of \(\nu\) permits the substitution \(q\mapsto1-q\), so the harmonic representation becomes \((z-a)(z-b)C^\nu_{a,b}(z)\). By [[uniform-cauchy]], this is \(1/C_{a,b}(z)\).

@@ -1,0 +1,7 @@
+{% if row.display_credits %}
+<ul class="credits" aria-label="Passage credits">
+{% for credit in row.display_credits %}
+  <li>{{ credit.role }}: {% if credit.citation %}<a href="{% url 'version' project.pk credit.citation.artifact credit.citation.number %}">{{ credit.names|join:" / " }} · v{{ credit.citation.number }}</a>{% else %}{{ credit.names|join:" / " }}{% endif %}{% if credit.show_account %} <span class="muted">(account {{ credit.account }})</span>{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
