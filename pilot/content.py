@@ -21,14 +21,18 @@ def get_passage(document, key):
     return next((item for item in document if item["id"] == key), None)
 
 
-def check_text(body):
+def check_text(body, *, references=True):
     remaining = TOKEN.sub("", body)
-    if MATH_DELIMITER.search(remaining) or "[[" in remaining or "]]" in remaining:
-        raise ValidationError("Use paired math delimiters and references such as [[chord-cauchy]].")
+    unmatched = MATH_DELIMITER.search(remaining)
+    if unmatched:
+        fragment = remaining[max(0, unmatched.start() - 24):unmatched.start() + 80]
+        raise ValidationError(f"Use paired math delimiters near “{fragment.strip()}”.")
+    if references and ("[[" in remaining or "]]" in remaining):
+        raise ValidationError("Use paired reference delimiters such as [[chord-cauchy]].")
     for match in TOKEN.finditer(body):
         math = match[1] or match[2]
         if math and MATH_DELIMITER.search(math):
-            raise ValidationError("Math delimiters cannot nest.")
+            raise ValidationError(f"Math delimiters cannot nest in “{math[:160]}”.")
 
 
 def labels(document):
@@ -75,8 +79,7 @@ def normalise_math(body):
 
 
 def validate_math(document):
-    expressions = []
-    anchors = []
+    batch = []
     total = 0
     for row in document:
         for token in TOKEN.finditer(normalise_math(row["body"])):
@@ -85,36 +88,41 @@ def validate_math(document):
             display = token[1] is not None
             expression = token[1] if display else token[2]
             size = len(expression.encode("utf-8"))
-            total += size
             if size > 4096:
                 raise ValidationError(f"{row['id']} has a math expression exceeding 4096 bytes: {expression[:80]}…")
-            if total > 256 * 1024 or len(expressions) >= 512:
-                raise ValidationError(f"Math validation reached the edition limit at {row['id']}.")
-            expressions.append((expression, display))
-            anchors.append(row["id"])
-    if not expressions:
-        return
+            if len(batch) == 512 or total + size > 256 * 1024:
+                validate_math_batch(batch)
+                batch = []
+                total = 0
+            batch.append((row["id"], expression, display))
+            total += size
+    if batch:
+        validate_math_batch(batch)
+
+
+def validate_math_batch(batch):
     helper = Path(__file__).with_name("validate_math.cjs").resolve()
+    expressions = [(expression, display) for _, expression, display in batch]
     try:
         result = subprocess.run(["node", "--max-old-space-size=96", str(helper)],
-                                input=json.dumps(expressions).encode(),
+                                input=json.dumps(expressions, ensure_ascii=False).encode("utf-8"),
                                 capture_output=True, timeout=5, check=True)
         error = json.loads(result.stdout)
         if error is None:
             return
         index = error["index"]
         reason = error["reason"]
-        if type(index) is not int or not 0 <= index < len(expressions) or not isinstance(reason, str):
+        if type(index) is not int or not 0 <= index < len(batch) or not isinstance(reason, str):
             raise ValueError("Invalid math validator response")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         raise ValidationError("Math validation is unavailable. Check local Node.js and KaTeX, then try again.") from exc
-    expression, display = expressions[index]
+    anchor, expression, display = batch[index]
     snippet = expression if len(expression) <= 160 else expression[:160] + "…"
     mode = "display" if display else "inline"
-    raise ValidationError(f"{anchors[index]} contains unrenderable {mode} math: {snippet}. {reason}")
+    raise ValidationError(f"{anchor} contains unrenderable {mode} math: {snippet}. {reason}")
 
 
-def render_body(body, numbering, anchor_prefix=""):
+def render_body(body, numbering=None, anchor_prefix=""):
     # Plain text is escaped. Math source stays text until the local KaTeX client typesets it.
     blocks = []
     body = normalise_math(body)
@@ -124,9 +132,12 @@ def render_body(body, numbering, anchor_prefix=""):
         for token in TOKEN.finditer(block):
             parts.append(format_html("{}", block[offset:token.start()]))
             if token[3]:
-                key = token[3]
-                parts.append(format_html('<a href="#{}{}">{}</a>', anchor_prefix, key,
-                                         numbering.get(key, key)))
+                if numbering is None:
+                    parts.append(format_html("{}", token[0]))
+                else:
+                    key = token[3]
+                    parts.append(format_html('<a href="#{}{}">{}</a>', anchor_prefix, key,
+                                             numbering.get(key, key)))
             elif token[1] is not None:
                 parts.append(format_html('<span class="display-math" data-math="display">{}</span>', token[1]))
             else:
@@ -189,6 +200,15 @@ def preserve_anchors(document, old_document):
          "citations": [], "credits": []}
         for r in old_document if r["id"] not in current
     ]
+
+
+def version_references(passage):
+    """Yield recorded version references, with direct citations before credits."""
+    for citation in passage.get("citations", []):
+        yield citation, "citation"
+    for credit in passage.get("credits", []):
+        if citation := credit.get("citation"):
+            yield citation, "fork" if credit.get("role") == "Upstream creator" else "credit"
 
 
 def evidence_item(version, use):

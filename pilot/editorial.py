@@ -441,10 +441,7 @@ def release(request, project):
                 numbering = content.labels(document)
                 source_versions = {}
                 for row in document:
-                    linked = row.get("citations", []) + [
-                        credit["citation"] for credit in row.get("credits", []) if credit.get("citation")
-                    ]
-                    for citation in linked:
+                    for citation, _ in content.version_references(row):
                         source_versions[citation["version"]] = {
                             key: citation[key] for key in ("version", "artifact", "number", "citation")
                         }

@@ -5,7 +5,6 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from . import content, files
@@ -44,6 +43,15 @@ def may_append(artifact, user):
     )
 
 
+def editorial_uses(snapshot, passages, version_id):
+    for passage in passages:
+        matches = {origin for citation, origin in content.version_references(passage)
+                   if citation["version"] == version_id}
+        if matches:
+            reference = next(origin for origin in ("citation", "fork", "credit") if origin in matches)
+            yield snapshot, passage, reference
+
+
 def view(request, project, artifact_id, number):
     version = version_for(project, artifact_id, number)
     artifact = version.artifact
@@ -52,16 +60,16 @@ def view(request, project, artifact_id, number):
     public_data = {}
     if not restricted:
         versions_in_editions = [
-            (edition, row) for edition in Edition.objects.filter(project=project).order_by("-pk")
-            for row in edition.document if any(c["version"] == version.pk for c in row.get("citations", []))
+            use for edition in Edition.objects.filter(project=project).order_by("-pk")
+            for use in editorial_uses(edition, edition.document, version.pk)
         ]
         releases = [
-            (release, row) for release in Release.objects.filter(project=project).order_by("-pk")
-            for row in release.manifest["passages"]
-            if any(c["version"] == version.pk for c in row.get("citations", []))
+            use for release in Release.objects.filter(project=project).order_by("-pk")
+            for use in editorial_uses(release, release.manifest["passages"], version.pk)
         ]
         related = Version.objects.filter(artifact__project=project, artifact__hidden=False, hidden=False)
         public_data = {
+            "explanation": content.render_body(version.description) if artifact.collection == "workshop" else None,
             "uses": versions_in_editions, "release_uses": releases,
             "related_entries": related.filter(related=version),
             "forks": related.filter(artifact__parent=version, number=1),

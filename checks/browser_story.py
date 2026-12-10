@@ -19,6 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 MANAGE = [sys.executable, str(ROOT / "manage.py")]
 PASSWORD = "chord-demo-2026"
 
+WORKSHOP_NOTE = r"""Set \(x=z-a\) and \(y=z-b\). Clearing fractions gives
+\[
+  \left(\frac{1-q}{x}+\frac{q}{y}\right)^{-1}
+  = \frac{xy}{(1-q)y+qx}
+  = \frac{xy}{z-c_{1-q}}.
+\]
+Symmetry of \(\nu\) now permits the substitution \(q\mapsto 1-q\)."""
+
 
 def sign_in(browser, url, user, **options):
     page = browser.new_page(**options)
@@ -113,11 +121,54 @@ def keyboard_text(page, label, value):
     page.keyboard.insert_text(value)
 
 
-def run_short_notes(browser, url):
-    screenshot_dir = os.environ.get("CM_FORM_SCREENSHOTS")
+def check_workshop_math(page, layout, screenshot_dir=None):
+    explanation = page.locator(".workshop-explanation")
+    expect(explanation.locator('[data-math="inline"] math')).to_have_count(4)
+    equation = explanation.locator('[data-math="display"]')
+    expect(equation.locator('math[display="block"]')).to_have_count(1)
+    page.evaluate("document.fonts.ready")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    assert equation.evaluate("(element) => getComputedStyle(element).overflowX === 'auto'")
     if screenshot_dir:
-        screenshot_dir = Path(screenshot_dir)
-        screenshot_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshot_dir / f"workshop-note-{layout}.png"), full_page=True)
+    if layout == "narrow":
+        assert equation.evaluate("(element) => element.scrollWidth > element.clientWidth")
+        expect(equation).to_have_attribute("aria-label", "Scrollable equation")
+        tab_to(page, equation)
+        page.keyboard.press("ArrowRight")
+        page.wait_for_function("(element) => element.scrollLeft > 0", arg=equation.element_handle())
+
+
+def append_workshop_note(page):
+    v1 = page.url
+    page.get_by_role("link", name="Append version").click()
+    field = page.get_by_label("Explanation")
+    expect(field).to_have_value(WORKSHOP_NOTE)
+    malformed = WORKSHOP_NOTE + r" \[\frac{1}{missing\]"
+    field.fill(malformed)
+    page.get_by_role("button", name="Append version").click()
+    expect(page.get_by_text("Explanation contains unrenderable display math", exact=False)).to_be_visible()
+    expect(field).to_have_value(malformed)
+
+    field.fill(WORKSHOP_NOTE + "\n\n" + r'Revision two. <img src=x> \(\href{javascript:alert(1)}{link}\)')
+    page.get_by_label("Change note").fill("Add a fictional version note.")
+    page.get_by_role("button", name="Append version").click()
+    assert page.url.endswith("/v/2/")
+    explanation = page.locator(".workshop-explanation")
+    expect(explanation).to_contain_text("Revision two. <img src=x>")
+    expect(explanation.locator('[data-math="inline"] math')).to_have_count(5)
+    expect(explanation.locator("img, a[href^='javascript:']")).to_have_count(0)
+    page.goto(v1)
+    expect(explanation.locator('[data-math="display"] math')).to_have_count(1)
+    expect(explanation).not_to_contain_text("Revision two.")
+
+
+def run_short_notes(browser, url):
+    form_screenshots = os.environ.get("CM_FORM_SCREENSHOTS")
+    note_screenshots = os.environ.get("CM_NOTE_SCREENSHOTS")
+    for directory in (form_screenshots, note_screenshots):
+        if directory:
+            Path(directory).mkdir(parents=True, exist_ok=True)
     for layout, width, height in [("desktop", 1280, 920), ("narrow", 375, 812)]:
         for entry in ("lemma", "workshop"):
             page = sign_in(browser, url, "demo-author", viewport={"width": width, "height": height})
@@ -141,17 +192,21 @@ def run_short_notes(browser, url):
             expect(page.get_by_label("I have authorization")).not_to_be_checked()
             title = "Where the symmetry enters" if entry == "lemma" else "A reflection on the chord"
             keyboard_text(page, re.compile(r"^Title:?$"), title)
-            keyboard_text(page, "Explanation", "Clearing fractions gives z − c₁₋q. Symmetry exchanges q and 1 − q.")
+            keyboard_text(page, "Explanation", WORKSHOP_NOTE)
             keyboard_text(page, "Rights statement", "Fictional note for the TJSM demo.")
             expect(page.locator("[data-deposit-form] details[open]")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
-            if screenshot_dir and entry == "lemma":
-                page.screenshot(path=str(screenshot_dir / f"contribution-{layout}.png"), full_page=True)
+            if form_screenshots and entry == "lemma":
+                page.screenshot(path=str(Path(form_screenshots) / f"contribution-{layout}.png"), full_page=True)
             keyboard_activate(page, page.get_by_role("button", name="Deposit contribution"))
             expect(page.get_by_role("heading", name=title)).to_be_visible()
             expect(page.get_by_text("Creators Ira Reed · Deposited by demo-author", exact=False)).to_be_visible()
             expect(page.get_by_text("Citation only", exact=True)).to_be_visible()
             expect(page.get_by_role("link", name="chord-cauchy")).to_have_attribute("href", "/p/tjsm/#chord-cauchy")
+            screenshots = Path(note_screenshots) if note_screenshots and entry == "lemma" else None
+            check_workshop_math(page, layout, screenshots)
+            if entry == "lemma":
+                append_workshop_note(page)
             page.close()
 
     page = sign_in(browser, url, "demo-author", java_script_enabled=False)
@@ -451,7 +506,7 @@ def main():
                 if server.poll() is None:
                     stop_server(server)
                 browser.close()
-    print("Browser story passed: short notes on both layouts, disclosures, versioned editorial work, concurrent writes, restart and backup restoration.")
+    print("Browser story passed: typeset Workshop notes on both layouts, disclosures, versioned editorial work, concurrent writes, restart and backup restoration.")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from django.core.validators import RegexValidator
 
 from .common import available_versions, model_choice
 from .files import prepare_paths
-from .content import KINDS, check_text
+from .content import KINDS, check_text, validate_math
 from .models import Appointment, Artifact, Evidence
 
 
@@ -67,7 +67,7 @@ class DepositForm(forms.Form):
     kind = forms.ChoiceField(choices=Artifact.Kind.choices, widget=forms.Select(attrs={"data-deposit-kind": ""}))
     title = forms.CharField(max_length=240)
     creators = forms.CharField(max_length=360)
-    description = area("Explanation", 12000, rows=3)
+    description = area("Explanation", 12000, rows=3, help_text=r"Use \(…\) for inline math and \[…\] for equations.")
     rights = area("Rights statement", 3000, rows=2)
     reuse = forms.BooleanField(label="I have authorization to permit adaptation and reproduction",
                                required=False)
@@ -110,6 +110,7 @@ class DepositForm(forms.Form):
         self.appending = appending
         if source:
             self.fields["description"].label = "Description"
+            self.fields["description"].help_text = ""
             self.fields["origin"].required = True
             self.fields["citation"].required = True
         else:
@@ -137,6 +138,13 @@ class DepositForm(forms.Form):
                 expanded = True
             yield {"key": key, "title": title, "fields": fields,
                    "open": expanded or (self.source and key == "sources") or (lean and key == "formalization")}
+
+    def clean_description(self):
+        body = self.cleaned_data["description"]
+        if not self.source:
+            check_text(body, references=False)
+            validate_math([{"id": "Explanation", "body": body}])
+        return body
 
     def clean_external_url(self):
         url = self.cleaned_data["external_url"]

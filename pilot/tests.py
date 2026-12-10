@@ -1,4 +1,7 @@
 import hashlib
+import json
+import subprocess
+from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -621,3 +624,170 @@ class PilotTests(TestCase):
         moderator.post(self.url("moderate", "version", original.pk, "restore"),
                        {"reason": "Restore upstream fixture."})
         self.assertEqual(self.integrate(editor, proposal, self.preview(editor, proposal)).status_code, 302)
+
+    def test_workshop_backlinks_include_exact_upstream_credit_once_per_snapshot(self):
+        author, editor = self.login("author"), self.login("editor")
+        item = self.deposit(author, files=[])
+        v1 = item.versions.get()
+        fork = self.login("lean").post(self.url("fork", item.pk, 1),
+                                     self.deposit_data(title="Fork of v1", creators="Ren Fen", files=[]))
+        self.assertEqual(fork.status_code, 302)
+        derivative = Artifact.objects.get(parent=v1).versions.get()
+        self.deposit(author, self.url("append", item.pk), title="Separately published v2", files=[])
+        v2_url = self.url("version", item.pk, 2)
+        v1_url = self.url("version", item.pk, 1)
+
+        proposal = self.proposal(version=derivative)
+        self.assertEqual(self.integrate(editor, proposal, self.preview(editor, proposal)).status_code, 302)
+        frozen = self.release(editor)
+        manifest_url = self.url("manifest", frozen.tag)
+        original = self.client.get(manifest_url).content
+        indirect_urls = [
+            self.url("historical", frozen.edition_id) + "#chord-cauchy",
+            self.url("released", frozen.tag) + "#chord-cauchy",
+        ]
+        page = author.get(v1_url)
+        self.assertContains(page, "Credited through a fork", count=2)
+        for link in indirect_urls:
+            self.assertContains(page, f'href="{link}"', count=1)
+            passage = author.get(link)
+            self.assertContains(passage, 'id="chord-cauchy"')
+            self.assertContains(passage, f'Upstream creator: <a href="{v1_url}">Ira Reed · v1</a>')
+            self.assertNotContains(passage, v2_url)
+        self.assertContains(author.get(v2_url), "No editorial uses recorded.")
+
+        self.assertEqual(self.edit(editor, evidence_0=v1.pk, use_0="reference").status_code, 302)
+        both = self.release(editor, "0.2")
+        page = author.get(v1_url)
+        for link in [self.url("historical", both.edition_id), self.url("released", both.tag)]:
+            self.assertContains(page, f'href="{link}#chord-cauchy"', count=1)
+        self.assertContains(page, "Credited through a fork", count=2)
+        self.assertContains(author.get(v2_url), "No editorial uses recorded.")
+        self.assertEqual(self.client.get(manifest_url).content, original)
+
+        moderator = self.login("moderator")
+        self.grant("moderator", "moderator")
+        moderator.post(self.url("moderate", "version", v1.pk, "hide"), {"reason": "Private fixture."})
+        restricted = author.get(v1_url)
+        self.assertContains(restricted, "This version is restricted.")
+        for link in indirect_urls:
+            self.assertNotContains(restricted, f'href="{link}"')
+        self.assertEqual(self.client.get(manifest_url).content, original)
+
+    def use_release_test_passages(self, *bodies):
+        edition = self.project.current
+        prototype = edition.document[0]
+        edition.document = [
+            {**deepcopy(prototype), "id": f"batch-passage-{index}", "title": f"Batch passage {index}", "body": body}
+            for index, body in enumerate(bodies, start=1)
+        ]
+        edition.save(update_fields=["document"])
+        return edition.document
+
+    def test_release_batches_expression_count_and_freezes_every_passage(self):
+        editor = self.login("editor")
+        for count, expected_sizes in ((512, [512]), (513, [512, 1]), (1025, [512, 512, 1])):
+            with self.subTest(count=count):
+                document = self.use_release_test_passages(
+                    *(r"\(x\) " * min(512, count - start) for start in range(0, count, 512))
+                )
+                with patch("pilot.content.subprocess.run", wraps=subprocess.run) as validator:
+                    published = self.release(editor, f"count-{count}")
+                self.assertEqual([len(json.loads(call.kwargs["input"])) for call in validator.call_args_list],
+                                 expected_sizes)
+                self.assertEqual(published.manifest["passages"], document)
+
+    def test_release_batches_byte_count_below_expression_count_limit(self):
+        expression = "x" + " " * 4095
+        token = rf"\({expression}\)"
+        document = self.use_release_test_passages(*(token * count for count in (4,) * 16 + (1,)))
+        with patch("pilot.content.subprocess.run", wraps=subprocess.run) as validator:
+            published = self.release(self.login("editor"), "byte-limit")
+        self.assertEqual([len(json.loads(call.kwargs["input"])) for call in validator.call_args_list], [64, 1])
+        self.assertEqual(published.manifest["passages"], document)
+
+    def test_later_batch_parse_error_identifies_exact_passage_and_expression(self):
+        self.use_release_test_passages(r"\(x\) " * 512, r"\[y\] \[\frac{late}{broken\]")
+        editor = self.login("editor")
+        with patch("pilot.content.subprocess.run", wraps=subprocess.run) as validator:
+            response = editor.post(self.url("release"), {
+                "base": self.project.current_id, "tag": "late-parse-error", "confirm": "on",
+            })
+        self.assertEqual(validator.call_count, 2)
+        self.assertContains(response, r"batch-passage-2 contains unrenderable display math: \frac{late}{broken")
+        self.assertFalse(Release.objects.exists())
+        self.assertFalse(Event.objects.filter(action="release").exists())
+
+    def test_release_aborts_when_a_later_validator_invocation_fails(self):
+        self.use_release_test_passages(r"\(x\) " * 512, r"\[y\]")
+        editor = self.login("editor")
+        first_pass = subprocess.CompletedProcess(["node"], 0, stdout=b"null")
+        for error in (subprocess.TimeoutExpired("node", 5), FileNotFoundError("node")):
+            with self.subTest(error=error):
+                with patch("pilot.content.subprocess.run", side_effect=[first_pass, error]) as validator:
+                    response = editor.post(self.url("release"), {
+                        "base": self.project.current_id, "tag": "late-validator-failure", "confirm": "on",
+                    })
+                self.assertEqual(validator.call_count, 2)
+                self.assertContains(response, "Math validation is unavailable")
+                self.assertFalse(Release.objects.exists())
+                self.assertFalse(Event.objects.filter(action="release").exists())
+
+    def test_workshop_math_keeps_plain_source_and_existing_visibility_rules(self):
+        author = self.login("author")
+        note = r"Set \(x=z-a\). \[\frac{1}{x}\] <img src=x> [[chord-cauchy]] \(\href{javascript:alert(1)}{link}\)"
+        item = self.deposit(author, files=[], reuse=False, description=note)
+        v1 = self.url("version", item.pk, 1)
+        response = author.get(v1)
+        self.assertContains(response, 'data-math="inline"', count=2)
+        self.assertContains(response, 'data-math="display"', count=1)
+        self.assertContains(response, "&lt;img src=x&gt;")
+        self.assertContains(response, "[[chord-cauchy]]")
+        self.assertNotContains(response, 'href="#chord-cauchy"')
+        self.assertNotContains(response, "<img src=x>")
+        self.assertFalse(Proposal.objects.exists())
+        self.assertFalse(item.versions.get().files.exists())
+        self.assertNotContains(author.get(self.url("workshop")), "data-math=")
+        self.assertEqual(author.get(self.url("append", item.pk)).context["form"]["description"].value(), note)
+        self.deposit(author, self.url("append", item.pk), files=[], title="Edited note",
+                     description=r"Now use \(y=z-b\).")
+        self.assertContains(author.get(v1), "x=z-a")
+        self.assertNotContains(author.get(v1), "Now use")
+
+        moderator = self.login("moderator")
+        self.grant("moderator", "moderator")
+        moderator.post(self.url("moderate", "version", item.versions.get(number=1).pk, "hide"),
+                       {"reason": "Private math note fixture."})
+        restricted = author.get(v1)
+        self.assertContains(restricted, "This version is restricted.")
+        self.assertNotContains(restricted, "x=z-a")
+        self.assertNotContains(restricted, "data-math=")
+
+    def test_workshop_math_validation_applies_to_new_and_appended_versions(self):
+        author = self.login("author")
+        item = self.deposit(author, files=[])
+        before = (Artifact.objects.count(), Version.objects.count(), Event.objects.count())
+        before_files = set(self.files.iterdir())
+        for endpoint in (self.url("deposit"), self.url("append", item.pk)):
+            for expression in (r"\(\frac{1}{bad\)", r"\[\frac{1}{bad\]", r"\(x+missing"):
+                with self.subTest(endpoint=endpoint, expression=expression):
+                    response = author.post(endpoint, self.deposit_data(description=expression))
+                    self.assertEqual(response.status_code, 200)
+                    form = response.context["form"]
+                    self.assertEqual(form["description"].value(), expression)
+                    self.assertTrue(form["description"].errors)
+                    self.assertContains(response, "bad" if "bad" in expression else "missing")
+                    self.assertEqual((Artifact.objects.count(), Version.objects.count(), Event.objects.count()),
+                                     before)
+                    self.assertEqual(set(self.files.iterdir()), before_files)
+
+    def test_legacy_workshop_note_with_unsupported_math_stays_readable(self):
+        item = self.deposit(files=[])
+        version = item.versions.get()
+        version.description = r"Previous <em>example</em>: \(\unsupported{x}\) and \(unfinished."
+        version.save(update_fields=["description"])
+        response = self.client.get(self.url("version", item.pk, 1))
+        self.assertContains(response, r"\unsupported{x}")
+        self.assertContains(response, r"\(unfinished.")
+        self.assertContains(response, "&lt;em&gt;example&lt;/em&gt;")
+        self.assertNotContains(response, "<em>example</em>")

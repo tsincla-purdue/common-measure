@@ -7,7 +7,11 @@
   <p>This version is restricted. Its permanent identifier remains available.</p>
 {% else %}
   <p class="muted">Creators {{ version.creators }} · Deposited by {{ version.depositor.username }} · {{ version.created|date:"j F Y" }}</p>
-  <p class="pre-line">{{ version.description }}</p>
+  {% if explanation %}
+    <div class="passage-text workshop-explanation">{{ explanation }}</div>
+  {% else %}
+    <p class="pre-line">{{ version.description }}</p>
+  {% endif %}
   <dl class="metadata">
     {% if version.change_note %}<dt>Version note</dt><dd>{{ version.change_note }}</dd>{% endif %}
     {% if version.date_label %}<dt>Source date</dt><dd>{{ version.date_label }}</dd>{% endif %}
@@ -83,8 +87,8 @@
   {% if forks %}<h3>Forks</h3>{% include 'pilot/related.html' with entries=forks %}{% endif %}
   <h2>Editorial use of this version</h2>
   <ul class="records">
-    {% for edition, row in uses %}<li><a href="{% url 'historical' project.pk edition.pk %}#{{ row.id }}">Edition {{ edition.pk }} · {{ row.title|default:row.id }}</a></li>{% endfor %}
-    {% for release, row in release_uses %}<li><a href="{% url 'released' project.pk release.tag %}#{{ row.id }}">Release {{ release.tag }} · {{ row.title|default:row.id }}</a></li>{% endfor %}
+    {% for edition, row, reference in uses %}<li><a href="{% url 'historical' project.pk edition.pk %}#{{ row.id }}">Edition {{ edition.pk }} · {{ row.title|default:row.id }}</a>{% include 'pilot/use_label.html' %}</li>{% endfor %}
+    {% for release, row, reference in release_uses %}<li><a href="{% url 'released' project.pk release.tag %}#{{ row.id }}">Release {{ release.tag }} · {{ row.title|default:row.id }}</a>{% include 'pilot/use_label.html' %}</li>{% endfor %}
     {% if not uses and not release_uses %}<li>No editorial uses recorded.</li>{% endif %}
   </ul>
   {% include 'pilot/discussion.html' with target_kind='artifact' target_id=artifact.pk comment_kind='artifact-comment' locked=artifact.locked %}
