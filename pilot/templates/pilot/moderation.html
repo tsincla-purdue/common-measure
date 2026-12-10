@@ -1,0 +1,12 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>Moderation</h1>
+<h2>Private reports</h2>
+<ol class="records">{% for flag, href in flags %}<li>
+<a href="{{ href }}">{{ flag.target_type }} {{ flag.target_id }}</a>
+<p>{{ flag.reason }}</p><p class="muted">{{ flag.reporter.username }} · {{ flag.created|date:"j M Y, H:i T" }}</p>
+{% if flag.resolved %}Resolved {{ flag.resolved|date:"j M Y, H:i T" }}{% else %}<a href="{% url 'resolve' project.pk flag.pk %}">Resolve report</a>{% endif %}
+</li>{% empty %}<li>No reports.</li>{% endfor %}</ol>
+<h2>Private action log</h2>
+<ol class="records">{% for item in logs %}<li>{{ item.action }} · {{ item.target }}<p>{{ item.reason }}</p><span class="muted">{{ item.actor.username }} · {{ item.created|date:"j M Y, H:i T" }}</span></li>{% empty %}<li>No moderation actions.</li>{% endfor %}</ol>
+{% endblock %}

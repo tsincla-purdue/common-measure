@@ -1,0 +1,1 @@
+{% for item in items %}<li><a href="{{ item.url }}">{{ item.citation }} · v{{ item.number }}</a> <span class="muted">{{ item.use }}{% if item.restricted %} · restricted{% endif %}</span></li>{% endfor %}

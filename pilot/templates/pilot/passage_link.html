@@ -1,0 +1,3 @@
+{% if release %}<a data-context href="{% url 'release-panel' project.pk release.tag row.id tab %}">{{ label }}</a>
+{% elif historical %}<a data-context href="{% url 'history-panel' project.pk edition.pk row.id tab %}">{{ label }}</a>
+{% else %}<a data-context href="{% url 'panel' project.pk row.id tab %}">{{ label }}</a>{% endif %}

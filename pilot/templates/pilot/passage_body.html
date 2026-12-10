@@ -1,0 +1,6 @@
+{% if row.kind == 'equation' %}
+  <h3 class="equation-label">{{ row.label }}{% if row.title %} · {{ row.title }}{% endif %}</h3>
+{% elif row.kind == 'lemma' or row.kind == 'theorem' %}
+  <h3><span class="statement-label">{{ row.label }}.</span> {{ row.title }}</h3>
+{% elif row.title %}<h3>{{ row.title }}</h3>{% endif %}
+<div class="passage-text">{{ row.html }}</div>

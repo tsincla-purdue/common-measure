@@ -1,0 +1,1 @@
+For the stated harmonic representation, the reciprocal of the uniform transform is \((z-a)(z-b)C^\nu_{a,b}(z)\).

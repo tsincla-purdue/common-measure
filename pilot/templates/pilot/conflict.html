@@ -1,0 +1,6 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>{{ page_title }}</h1><p>{{ message }}</p>
+{% if changes %}<h2>Changes in the target passage</h2><pre class="source-text">{{ changes }}</pre>{% endif %}
+{% if refresh_url %}<p><a class="button" href="{{ refresh_url }}">Open fresh preview</a></p>{% endif %}
+{% endblock %}

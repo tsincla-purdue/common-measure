@@ -1,0 +1,7 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>Sign in</h1>
+<form method="post" class="stack">{% csrf_token %}{{ form.as_div }}
+<input type="hidden" name="next" value="{{ next }}"><button class="button">Sign in</button></form>
+<p><a href="{% url 'signup' %}">Create an account</a></p>
+{% endblock %}

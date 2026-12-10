@@ -1,0 +1,4 @@
+<ul class="records">
+{% for entry in entries %}<li><a href="{% url 'version' project.pk entry.artifact_id entry.number %}">{{ entry.title }} · v{{ entry.number }}</a> <span class="muted">{{ entry.creators }}</span></li>
+{% empty %}<li>No contributions to show.</li>{% endfor %}
+</ul>

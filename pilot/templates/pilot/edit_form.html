@@ -1,0 +1,16 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+{% if back %}<a class="back" href="{{ back }}">← Back to passage</a>{% endif %}
+<h1>{{ page_title }}</h1>
+{% if release_form %}{% include 'pilot/preview.html' %}{% endif %}
+<form method="post" class="stack">
+  {% csrf_token %}
+  {{ form.as_div }}
+  {% if preserve %}<label><input type="checkbox" name="keep_citations" value="1" {% if keep_citations %}checked{% endif %}> Retain existing citations, including restricted versions</label>{% endif %}
+  <div class="actions">
+    {% if not release_form %}<button name="operation" value="preview">Preview</button>{% endif %}
+    <button class="button" name="operation" value="submit">{{ submit }}</button>
+  </div>
+</form>
+{% if not release_form and preview %}{% include 'pilot/preview.html' %}{% endif %}
+{% endblock %}

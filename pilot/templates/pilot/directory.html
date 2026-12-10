@@ -1,0 +1,16 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>Project directory</h1>
+<h2>{{ project.title }}</h2>
+<p class="pre-line">{{ project.policy }}</p>
+<nav class="actions" aria-label="Project management">
+  <a href="{% url 'proposals' project.pk %}">Proposals</a>
+  <a href="{% url 'export' project.pk %}">Download project JSON</a>
+  {% if 'director' in roles %}<a href="{% url 'board' project.pk %}">Project administration</a>{% endif %}
+  {% if 'moderator' in roles %}<a href="{% url 'moderation' project.pk %}">Moderation</a>{% endif %}
+</nav>
+<h2>Current appointments</h2>
+<ul class="records">{% for item in appointments %}<li>{{ item.account.get_full_name|default:item.account.username }} · {{ item.get_role_display }}</li>{% empty %}<li>No appointments.</li>{% endfor %}</ul>
+<h2>Local projects</h2>
+<ul class="records">{% for item in projects %}<li><a href="{% url 'reader' item.pk %}">{{ item.short_title }} · {{ item.title }}</a></li>{% endfor %}</ul>
+{% endblock %}

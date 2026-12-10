@@ -1,0 +1,7 @@
+.venv/
+.npm-cache/
+node_modules/
+var/
+__pycache__/
+*.py[cod]
+.browser-artifacts/

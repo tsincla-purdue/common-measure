@@ -1,0 +1,8 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<a class="back" href="{% url 'version' project.pk attachment.version.artifact_id attachment.version.number %}">← Return to version</a>
+<h1>{{ page_title }}</h1>
+<p><a href="{% url 'download' project.pk attachment.pk %}">Download original file</a></p>
+{% if truncated %}<p>Showing the first 64 KiB.</p>{% endif %}
+<pre class="source-text">{{ text }}</pre>
+{% endblock %}

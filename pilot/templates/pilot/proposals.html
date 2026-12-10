@@ -1,0 +1,8 @@
+{% extends 'pilot/base.html' %}
+{% block body %}
+<h1>Proposals</h1>
+<ul class="records">{% for proposal in proposals %}<li>
+<a href="{% url 'proposal' project.pk proposal.pk %}">Proposal {{ proposal.pk }} · {{ proposal.passage }}</a>
+<p>{{ proposal.get_status_display }} · {{ proposal.current.author_name }} · {{ proposal.current.created|date:"j M Y" }}</p>
+</li>{% empty %}<li>No proposals.</li>{% endfor %}</ul>
+{% endblock %}
